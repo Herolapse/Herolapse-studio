@@ -77,7 +77,7 @@ nix-shell --run "cargo run --release"
 
 ## Architecture & Spec-Driven Development (SDD)
 
-Herolapse Studio v2.1 was engineered under Spec-Driven Development with immutable specifications in [`specs/`](specs/) (`SPEC-001` through `SPEC-014`) and full integration test coverage in [`tests/`](tests/):
+Herolapse Studio v2.1 was engineered under Spec-Driven Development with immutable specifications in [`specs/`](specs/) (`SPEC-001` through `SPEC-015`) and full integration test coverage in [`tests/`](tests/):
 
 - `src/core/` — Pure, headless, multi-threaded domain engines (`indexer`, `hero_select`, `settings`, `time_stamper`, `sequence_builder`, `quick_timelapse`).
 - `src/ui/` — `eframe`/`egui` desktop shell, EN/IT `i18n`, studio `theme`, and `resvg` vector `icons`.
