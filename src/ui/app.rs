@@ -4,15 +4,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 
-use egui::{Color32, ColorImage, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+use egui::{
+    Align, Color32, ColorImage, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense,
+    Stroke, TextureHandle, TextureOptions, Vec2,
+};
 
-use crate::core::hero_select::{CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine};
+use crate::core::hero_select::{
+    CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine,
+};
 use crate::core::indexer::{PhotoIndexer, ScanReport};
 use crate::core::quick_timelapse::{render_timelapse, TimelapseConfig, TimelapseReport};
 use crate::core::sequence_builder::{build_sequence, SequenceMode, SequencePhase, SequenceReport};
 use crate::core::time_stamper::{stamp_directory, StampReport, WatermarkConfig, WatermarkPosition};
 use crate::error::{AppError, Result};
 use crate::ui::i18n::{t, Language, TextKey};
+use crate::ui::theme::{
+    self, apply_studio_theme, card_frame, generate_ambient_background, load_embedded_brand_logo,
+    toggle_switch, transparent_panel_frame, ACCENT_PRIMARY, ACCENT_SOFT, CARD_BG, CARD_BORDER,
+    CORNER_RADIUS, DANGER_PRIMARY, HOVER_BG, INPUT_BG, INPUT_BORDER, SUCCESS_PRIMARY, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
+};
 
 const EMBEDDED_ICON_BYTES: &[u8] = include_bytes!("../../assets/herolapse.ico");
 const HERO_PAGE_SIZE: usize = 50;
@@ -269,6 +280,9 @@ impl Default for QuickTimelapseTabState {
 pub struct HerolapseApp {
     language: Language,
     active_tab: ActiveTab,
+    bg_texture: Option<TextureHandle>,
+    logo_texture: Option<TextureHandle>,
+    theme_applied: bool,
     hero: HeroSelectTabState,
     stamper: TimeStamperTabState,
     sequence: SequenceBuilderTabState,
@@ -286,6 +300,9 @@ impl HerolapseApp {
         Self {
             language: Language::En,
             active_tab: ActiveTab::HeroSelect,
+            bg_texture: None,
+            logo_texture: None,
+            theme_applied: false,
             hero: HeroSelectTabState::default(),
             stamper: TimeStamperTabState::default(),
             sequence: SequenceBuilderTabState::default(),
@@ -294,8 +311,10 @@ impl HerolapseApp {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        Self::new_headless()
+        apply_studio_theme(&cc.egui_ctx);
+        let mut app = Self::new_headless();
+        app.theme_applied = true;
+        app
     }
 
     pub fn set_language(&mut self, lang: Language) {
@@ -447,7 +466,6 @@ impl HerolapseApp {
                     match engine.query_page(&criteria, self.hero.page_size, offset) {
                         Ok(photos) => {
                             self.hero.page_photos = photos;
-                            // Drop previous page GPU textures to keep GPU memory bounded
                             self.hero.page_textures.clear();
                             self.hero.textures_dirty = true;
                             self.hero.error_text = None;
@@ -590,7 +608,7 @@ impl HerolapseApp {
 
         if let Some(first) = jpegs.first() {
             if let Ok(img) = image::open(first) {
-                let thumb = img.thumbnail(640, 400).to_rgba8();
+                let thumb = img.thumbnail(680, 440).to_rgba8();
                 let size = [thumb.width() as usize, thumb.height() as usize];
                 self.stamper.preview_image_bytes =
                     Some(ColorImage::from_rgba_unmultiplied(size, &thumb));
@@ -906,54 +924,118 @@ impl HerolapseApp {
         }
     }
 
+    fn ensure_theme_and_textures(&mut self, ctx: &egui::Context) {
+        if !self.theme_applied {
+            apply_studio_theme(ctx);
+            self.theme_applied = true;
+        }
+        if self.bg_texture.is_none() {
+            if let Ok(bg) = generate_ambient_background(256, 144) {
+                self.bg_texture =
+                    Some(ctx.load_texture("ambient_bg", bg, TextureOptions::LINEAR));
+            }
+        }
+        if self.logo_texture.is_none() {
+            if let Ok(logo) = load_embedded_brand_logo(64) {
+                self.logo_texture =
+                    Some(ctx.load_texture("brand_logo", logo, TextureOptions::LINEAR));
+            }
+        }
+    }
+
+    fn paint_ambient_background(&self, ctx: &egui::Context) {
+        let screen = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        if let Some(ref bg_tex) = self.bg_texture {
+            painter.image(
+                bg_tex.id(),
+                screen,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            painter.rect_filled(screen, 0.0, theme::CANVAS_BG);
+        }
+    }
+
     pub fn render_ui(&mut self, ctx: &egui::Context) {
+        self.ensure_theme_and_textures(ctx);
         self.poll_worker_events();
         if self.hero.busy || self.stamper.busy || self.sequence.busy || self.timelapse.busy {
             ctx.request_repaint();
         }
 
+        self.paint_ambient_background(ctx);
+
         let lang = self.language;
 
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(t(lang, TextKey::AppTitle));
-                ui.separator();
+        // Divider-free top navigation bar with brand logo & borderless taller tab switcher
+        egui::TopBottomPanel::top("top_bar")
+            .frame(transparent_panel_frame().inner_margin(Margin::symmetric(18.0, 12.0)))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    // Left: SVG brand logo + Herolapse Studio
+                    if let Some(ref logo) = self.logo_texture {
+                        ui.image((logo.id(), Vec2::splat(28.0)));
+                    }
+                    ui.label(
+                        RichText::new(t(lang, TextKey::AppTitle))
+                            .size(16.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
 
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ActiveTab::HeroSelect,
-                    t(lang, TextKey::TabHeroSelect),
-                );
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ActiveTab::TimeStamper,
-                    t(lang, TextKey::TabTimeStamper),
-                );
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ActiveTab::SequenceBuilder,
-                    t(lang, TextKey::TabSequenceBuilder),
-                );
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ActiveTab::QuickTimelapse,
-                    t(lang, TextKey::TabQuickTimelapse),
-                );
+                    ui.add_space(20.0);
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("lang_selector")
-                        .selected_text(match self.language {
-                            Language::En => "English",
-                            Language::It => "Italiano",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.language, Language::En, "English");
-                            ui.selectable_value(&mut self.language, Language::It, "Italiano");
-                        });
-                    ui.label(t(lang, TextKey::LanguageLabel));
+                    // Center: Borderless, container-less taller tab buttons
+                    let tabs = [
+                        (ActiveTab::HeroSelect, TextKey::TabHeroSelect),
+                        (ActiveTab::TimeStamper, TextKey::TabTimeStamper),
+                        (ActiveTab::SequenceBuilder, TextKey::TabSequenceBuilder),
+                        (ActiveTab::QuickTimelapse, TextKey::TabQuickTimelapse),
+                    ];
+                    for (tab, key) in tabs {
+                        let active = self.active_tab == tab;
+                        let fill = if active {
+                            ACCENT_PRIMARY
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let text_color = if active {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        let btn = egui::Button::new(
+                            RichText::new(t(lang, key))
+                                .size(13.5)
+                                .color(text_color)
+                                .strong(),
+                        )
+                        .fill(fill)
+                        .stroke(Stroke::NONE)
+                        .rounding(Rounding::same(CORNER_RADIUS))
+                        .min_size(Vec2::new(0.0, 38.0));
+                        if ui.add(btn).clicked() {
+                            self.active_tab = tab;
+                        }
+                    }
+
+                    // Right: Language selector
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("lang_selector")
+                            .selected_text(match self.language {
+                                Language::En => "English",
+                                Language::It => "Italiano",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.language, Language::En, "English");
+                                ui.selectable_value(&mut self.language, Language::It, "Italiano");
+                            });
+                    });
                 });
             });
-        });
 
         match self.active_tab {
             ActiveTab::HeroSelect => self.render_hero_select_tab(ctx),
@@ -989,203 +1071,402 @@ impl HerolapseApp {
             self.hero.textures_dirty = false;
         }
 
+        // Left inspector: divider-free transparent SidePanel holding floating cards
         egui::SidePanel::left("hero_left")
-            .default_width(300.0)
+            .default_width(320.0)
+            .resizable(false)
+            .frame(transparent_panel_frame().inner_margin(Margin {
+                left: 18.0,
+                right: 9.0,
+                top: 4.0,
+                bottom: 16.0,
+            }))
+            .show_separator_line(false)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading(t(lang, TextKey::FilterConfigTitle));
-                    ui.add_space(6.0);
+                    // Card 1: Directories
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        section_title(ui, t(lang, TextKey::FilterConfigTitle), None);
 
-                    if ui.button(t(lang, TextKey::SelectSource)).clicked() && !self.hero.busy {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            self.start_hero_scan(dir);
+                        if folder_picker_button(
+                            ui,
+                            t(lang, TextKey::SelectSource),
+                            self.hero.source_dir.as_ref(),
+                            t(lang, TextKey::NoFolderSelected),
+                            !self.hero.busy,
+                        ) {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                self.start_hero_scan(dir);
+                            }
                         }
-                    }
-                    ui.small(
-                        self.hero
-                            .source_dir
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
-                    );
 
-                    if ui.button(t(lang, TextKey::SelectDestination)).clicked() {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            self.hero.dest_dir = Some(dir);
-                        }
-                    }
-                    ui.small(
-                        self.hero
-                            .dest_dir
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
-                    );
-
-                    ui.separator();
-                    ui.label(RichText::new(t(lang, TextKey::DateRangeLabel)).strong());
-                    ui.text_edit_singleline(&mut self.hero.start_date);
-                    ui.text_edit_singleline(&mut self.hero.end_date);
-
-                    ui.label(RichText::new(t(lang, TextKey::TimeRangeLabel)).strong());
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.hero.start_time).desired_width(70.0));
-                        ui.label(t(lang, TextKey::To));
-                        ui.add(egui::TextEdit::singleline(&mut self.hero.end_time).desired_width(70.0));
-                    });
-
-                    ui.label(RichText::new(t(lang, TextKey::WeekdaysLabel)).strong());
-                    let day_keys = [
-                        TextKey::Mon,
-                        TextKey::Tue,
-                        TextKey::Wed,
-                        TextKey::Thu,
-                        TextKey::Fri,
-                        TextKey::Sat,
-                        TextKey::Sun,
-                    ];
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, key) in day_keys.iter().enumerate() {
-                            ui.checkbox(&mut self.hero.days_enabled[i], t(lang, *key));
-                        }
-                    });
-
-                    ui.separator();
-                    ui.label(RichText::new(t(lang, TextKey::EvFilterTitle)).strong());
-                    if let Some((lo, hi)) = self.hero.detected_ev {
-                        ui.small(format!("{} {lo:.2} - {hi:.2}", t(lang, TextKey::DetectedRange)));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.hero.min_ev).desired_width(70.0));
-                        ui.label(t(lang, TextKey::To));
-                        ui.add(egui::TextEdit::singleline(&mut self.hero.max_ev).desired_width(70.0));
-                    });
-
-                    ui.separator();
-                    ui.label(RichText::new(t(lang, TextKey::QualityControlTitle)).strong());
-                    ui.checkbox(
-                        &mut self.hero.exclude_blur,
-                        t(lang, TextKey::ExcludeBlurCheckbox),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label(t(lang, TextKey::SharpnessThreshold));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.hero.sharpness_threshold)
-                                .desired_width(70.0),
-                        );
-                    });
-                    let (mean, rec) = self.hero.sharpness_stats;
-                    ui.small(format!(
-                        "{} {mean:.2} / {rec:.2}",
-                        t(lang, TextKey::DatasetSharpnessInfo)
-                    ));
-
-                    ui.separator();
-                    ui.add(egui::ProgressBar::new(self.hero.progress).show_percentage());
-                    let status = if self.hero.status_text.is_empty() {
-                        t(lang, TextKey::Ready)
-                    } else {
-                        &self.hero.status_text
-                    };
-                    ui.label(status);
-                    if let Some(ref err) = self.hero.error_text {
-                        ui.colored_label(Color32::LIGHT_RED, err);
-                    }
-                });
-            });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let total_pages = (self.hero.total_filtered.div_ceil(self.hero.page_size)).max(1);
-
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        self.hero.current_page > 0,
-                        egui::Button::new(t(lang, TextKey::PrevPage)),
-                    )
-                    .clicked()
-                {
-                    self.hero.current_page -= 1;
-                    self.load_hero_page();
-                }
-
-                ui.label(format!(
-                    "{} {} / {}",
-                    t(lang, TextKey::PageLabel),
-                    self.hero.current_page + 1,
-                    total_pages
-                ));
-
-                if ui
-                    .add_enabled(
-                        self.hero.current_page + 1 < total_pages,
-                        egui::Button::new(t(lang, TextKey::NextPage)),
-                    )
-                    .clicked()
-                {
-                    self.hero.current_page += 1;
-                    self.load_hero_page();
-                }
-
-                ui.separator();
-                ui.label(format!(
-                    "{} {} / {}",
-                    t(lang, TextKey::ShowingCount),
-                    self.hero.total_filtered,
-                    self.hero.total_indexed
-                ));
-            });
-
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.hero.busy, egui::Button::new(t(lang, TextKey::ApplyFilters)))
-                    .clicked()
-                {
-                    self.apply_hero_filters();
-                }
-
-                if self.hero.busy {
-                    if ui
-                        .button(RichText::new(t(lang, TextKey::Cancel)).color(Color32::LIGHT_RED))
-                        .clicked()
-                    {
-                        self.hero.cancel_flag.store(true, Ordering::Relaxed);
-                        self.hero.status_text = t(lang, TextKey::Cancelling).to_string();
-                    }
-                } else if ui
-                    .add_enabled(
-                        self.hero.total_filtered > 0 && self.hero.dest_dir.is_some(),
-                        egui::Button::new(t(lang, TextKey::CopyFilteredPhotos)),
-                    )
-                    .clicked()
-                {
-                    self.start_hero_copy();
-                }
-            });
-
-            ui.separator();
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("hero_thumb_grid")
-                    .spacing([12.0, 12.0])
-                    .show(ui, |ui| {
-                        for (idx, photo) in self.hero.page_photos.iter().enumerate() {
-                            ui.vertical(|ui| {
-                                if let Some(Some(tex)) = self.hero.page_textures.get(idx) {
-                                    let sz = tex.size_vec2();
-                                    let scale = 180.0 / sz.y.max(1.0);
-                                    ui.image((tex.id(), Vec2::new(sz.x * scale, 180.0)));
-                                }
-                                ui.small(&photo.filename);
-                                ui.small(&photo.date_taken);
-                            });
-                            if (idx + 1) % HERO_GRID_COLS == 0 {
-                                ui.end_row();
+                        if folder_picker_button(
+                            ui,
+                            t(lang, TextKey::SelectDestination),
+                            self.hero.dest_dir.as_ref(),
+                            t(lang, TextKey::NoFolderSelected),
+                            true,
+                        ) {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                self.hero.dest_dir = Some(dir);
                             }
                         }
                     });
+
+                    ui.add_space(10.0);
+
+                    // Card 2: Schedule (2-column Date/Time + 7 pill day toggles)
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        section_title(ui, t(lang, TextKey::DateRangeLabel), None);
+
+                        ui.columns(2, |cols| {
+                            cols[0].add(
+                                egui::TextEdit::singleline(&mut self.hero.start_date)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            cols[1].add(
+                                egui::TextEdit::singleline(&mut self.hero.end_date)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+
+                        ui.label(
+                            RichText::new(t(lang, TextKey::TimeRangeLabel))
+                                .size(11.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.columns(2, |cols| {
+                            cols[0].add(
+                                egui::TextEdit::singleline(&mut self.hero.start_time)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            cols[1].add(
+                                egui::TextEdit::singleline(&mut self.hero.end_time)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+
+                        ui.label(
+                            RichText::new(t(lang, TextKey::WeekdaysLabel))
+                                .size(11.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        let day_keys = [
+                            TextKey::Mon,
+                            TextKey::Tue,
+                            TextKey::Wed,
+                            TextKey::Thu,
+                            TextKey::Fri,
+                            TextKey::Sat,
+                            TextKey::Sun,
+                        ];
+                        ui.columns(7, |cols| {
+                            for (i, key) in day_keys.iter().enumerate() {
+                                let on = self.hero.days_enabled[i];
+                                let lbl = t(lang, *key);
+                                let short: String = lbl.chars().take(1).collect();
+                                let btn = egui::Button::new(
+                                    RichText::new(short)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(if on { Color32::WHITE } else { TEXT_SECONDARY }),
+                                )
+                                .fill(if on { ACCENT_PRIMARY } else { INPUT_BG })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if on { ACCENT_PRIMARY } else { INPUT_BORDER },
+                                ))
+                                .rounding(Rounding::same(CORNER_RADIUS))
+                                .min_size(Vec2::new(cols[i].available_width(), 26.0));
+                                if cols[i].add(btn).clicked() {
+                                    self.hero.days_enabled[i] = !on;
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Card 3: Exposure (EV100)
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let ev_badge = self
+                            .hero
+                            .detected_ev
+                            .map(|(lo, hi)| format!("{lo:.1} – {hi:.1} EV"));
+                        section_title(ui, t(lang, TextKey::EvFilterTitle), ev_badge.as_deref());
+
+                        // Subtle visual EV range bar
+                        let (bar_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 6.0),
+                            Sense::hover(),
+                        );
+                        ui.painter().rect_filled(bar_rect, 3.0, INPUT_BG);
+                        let fill_rect = Rect::from_min_max(
+                            Pos2::new(bar_rect.min.x + bar_rect.width() * 0.15, bar_rect.min.y),
+                            Pos2::new(bar_rect.min.x + bar_rect.width() * 0.85, bar_rect.max.y),
+                        );
+                        ui.painter().rect_filled(fill_rect, 3.0, ACCENT_PRIMARY);
+
+                        ui.columns(2, |cols| {
+                            cols[0].add(
+                                egui::TextEdit::singleline(&mut self.hero.min_ev)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            cols[1].add(
+                                egui::TextEdit::singleline(&mut self.hero.max_ev)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Card 4: Quality Control
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (mean, rec) = self.hero.sharpness_stats;
+                        let rec_badge = if rec > 0.0 {
+                            Some(format!("Rec: {rec:.1}"))
+                        } else {
+                            None
+                        };
+                        section_title(
+                            ui,
+                            t(lang, TextKey::QualityControlTitle),
+                            rec_badge.as_deref(),
+                        );
+
+                        ui.horizontal(|ui| {
+                            ui.label(t(lang, TextKey::ExcludeBlurCheckbox));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                toggle_switch(ui, &mut self.hero.exclude_blur);
+                            });
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(t(lang, TextKey::SharpnessThreshold))
+                                    .size(11.5)
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.hero.sharpness_threshold)
+                                        .desired_width(76.0),
+                                );
+                            });
+                        });
+                        if mean > 0.0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {mean:.1} / {rec:.1}",
+                                    t(lang, TextKey::DatasetSharpnessInfo)
+                                ))
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                            );
+                        }
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Card 5: Bottom Action & Progress Card
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if self.hero.busy {
+                            if danger_button(ui, t(lang, TextKey::Cancel)) {
+                                self.hero.cancel_flag.store(true, Ordering::Relaxed);
+                                self.hero.status_text = t(lang, TextKey::Cancelling).to_string();
+                            }
+                        } else if primary_button(ui, t(lang, TextKey::ApplyFilters), true) {
+                            self.apply_hero_filters();
+                        }
+
+                        ui.add(
+                            egui::ProgressBar::new(self.hero.progress)
+                                .desired_height(6.0)
+                                .fill(ACCENT_PRIMARY),
+                        );
+                        let status = if self.hero.status_text.is_empty() {
+                            t(lang, TextKey::Ready)
+                        } else {
+                            &self.hero.status_text
+                        };
+                        ui.label(RichText::new(status).size(11.5).color(TEXT_SECONDARY));
+                        if let Some(ref err) = self.hero.error_text {
+                            ui.colored_label(DANGER_PRIMARY, err);
+                        }
+                    });
+                });
             });
-        });
+
+        // Right Workspace: floating top bar + gallery/empty state + bottom pagination
+        egui::CentralPanel::default()
+            .frame(transparent_panel_frame().inner_margin(Margin {
+                left: 9.0,
+                right: 18.0,
+                top: 4.0,
+                bottom: 16.0,
+            }))
+            .show(ctx, |ui| {
+                // Floating summary header card
+                card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}", self.hero.total_filtered))
+                                .size(15.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "/ {} {}",
+                                self.hero.total_indexed,
+                                t(lang, TextKey::ShowingCount)
+                            ))
+                            .size(13.0)
+                            .color(TEXT_SECONDARY),
+                        );
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let can_copy = !self.hero.busy
+                                && self.hero.total_filtered > 0
+                                && self.hero.dest_dir.is_some();
+                            if success_button(
+                                ui,
+                                t(lang, TextKey::CopyFilteredPhotos),
+                                can_copy,
+                            ) {
+                                self.start_hero_copy();
+                            }
+                        });
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // Docked bottom pagination bar
+                let total_pages = (self.hero.total_filtered.div_ceil(self.hero.page_size)).max(1);
+                let gallery_h = (ui.available_height() - 44.0).max(80.0);
+
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), gallery_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        if self.hero.page_photos.is_empty() {
+                            // Centered empty state card with brand logo
+                            ui.centered_and_justified(|ui| {
+                                Frame::none()
+                                    .fill(CARD_BG)
+                                    .stroke(Stroke::new(1.0_f32, CARD_BORDER))
+                                    .rounding(Rounding::same(CORNER_RADIUS))
+                                    .inner_margin(Margin::symmetric(36.0, 28.0))
+                                    .show(ui, |ui| {
+                                        ui.vertical_centered(|ui| {
+                                            if let Some(ref logo) = self.logo_texture {
+                                                ui.image((logo.id(), Vec2::splat(44.0)));
+                                                ui.add_space(8.0);
+                                            }
+                                            ui.label(
+                                                RichText::new(t(lang, TextKey::AppTitle))
+                                                    .size(16.0)
+                                                    .strong(),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(t(lang, TextKey::NoFolderSelected))
+                                                    .color(TEXT_SECONDARY),
+                                            );
+                                        });
+                                    });
+                            });
+                        } else {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                egui::Grid::new("hero_thumb_grid")
+                                    .spacing([14.0, 14.0])
+                                    .show(ui, |ui| {
+                                        for (idx, photo) in self.hero.page_photos.iter().enumerate()
+                                        {
+                                            Frame::none()
+                                                .fill(CARD_BG)
+                                                .stroke(Stroke::new(1.0_f32, CARD_BORDER))
+                                                .rounding(Rounding::same(CORNER_RADIUS))
+                                                .inner_margin(Margin::same(8.0))
+                                                .show(ui, |ui| {
+                                                    ui.vertical(|ui| {
+                                                        if let Some(Some(tex)) =
+                                                            self.hero.page_textures.get(idx)
+                                                        {
+                                                            let sz = tex.size_vec2();
+                                                            let scale = 170.0 / sz.y.max(1.0);
+                                                            ui.image((
+                                                                tex.id(),
+                                                                Vec2::new(sz.x * scale, 170.0),
+                                                            ));
+                                                        }
+                                                        ui.add_space(4.0);
+                                                        ui.label(
+                                                            RichText::new(&photo.filename)
+                                                                .size(12.0)
+                                                                .strong(),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(&photo.date_taken)
+                                                                .size(11.0)
+                                                                .color(TEXT_SECONDARY),
+                                                        );
+                                                    });
+                                                });
+                                            if (idx + 1) % HERO_GRID_COLS == 0 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                            });
+                        }
+                    },
+                );
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let bar_w = ui.available_width();
+                    let pad = ((bar_w - 280.0) * 0.5).max(0.0);
+                    ui.add_space(pad);
+                    if ui
+                        .add_enabled(
+                            self.hero.current_page > 0,
+                            egui::Button::new(t(lang, TextKey::PrevPage)),
+                        )
+                        .clicked()
+                    {
+                        self.hero.current_page -= 1;
+                        self.load_hero_page();
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {} / {}",
+                            t(lang, TextKey::PageLabel),
+                            self.hero.current_page + 1,
+                            total_pages
+                        ))
+                        .color(TEXT_SECONDARY)
+                        .strong(),
+                    );
+                    if ui
+                        .add_enabled(
+                            self.hero.current_page + 1 < total_pages,
+                            egui::Button::new(t(lang, TextKey::NextPage)),
+                        )
+                        .clicked()
+                    {
+                        self.hero.current_page += 1;
+                        self.load_hero_page();
+                    }
+                });
+            });
     }
 
     fn render_time_stamper_tab(&mut self, ctx: &egui::Context) {
@@ -1198,305 +1479,507 @@ impl HerolapseApp {
             self.stamper.preview_dirty = false;
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(t(lang, TextKey::TimeStamperTitle));
-            ui.add_space(8.0);
+        egui::SidePanel::left("stamper_left")
+            .default_width(320.0)
+            .resizable(false)
+            .frame(transparent_panel_frame().inner_margin(Margin {
+                left: 18.0,
+                right: 9.0,
+                top: 4.0,
+                bottom: 16.0,
+            }))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    section_title(ui, t(lang, TextKey::TimeStamperTitle), None);
 
-            ui.horizontal(|ui| {
-                if ui.button(t(lang, TextKey::SelectInputFolder)).clicked() && !self.stamper.busy {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.load_stamper_preview(&dir);
-                        self.stamper.input_dir = Some(dir);
+                    if folder_picker_button(
+                        ui,
+                        t(lang, TextKey::SelectInputFolder),
+                        self.stamper.input_dir.as_ref(),
+                        t(lang, TextKey::NoFolderSelected),
+                        !self.stamper.busy,
+                    ) {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.load_stamper_preview(&dir);
+                            self.stamper.input_dir = Some(dir);
+                        }
                     }
-                }
-                ui.label(
-                    self.stamper
-                        .input_dir
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
-                );
+
+                    if folder_picker_button(
+                        ui,
+                        t(lang, TextKey::SelectOutputFolder),
+                        self.stamper.output_dir.as_ref(),
+                        t(lang, TextKey::NoFolderSelected),
+                        !self.stamper.busy,
+                    ) {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.stamper.output_dir = Some(dir);
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let pos_badge = format!(
+                        "X: {:.0}%  Y: {:.0}%",
+                        self.stamper.x_pct * 100.0,
+                        self.stamper.y_pct * 100.0
+                    );
+                    section_title(ui, t(lang, TextKey::PositionLabel), Some(&pos_badge));
+                    ui.label(
+                        RichText::new(t(lang, TextKey::DragHint))
+                            .size(12.0)
+                            .color(TEXT_SECONDARY),
+                    );
+                });
+
+                ui.add_space(10.0);
+
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if self.stamper.busy {
+                        if danger_button(ui, t(lang, TextKey::Cancel)) {
+                            self.stamper.cancel_flag.store(true, Ordering::Relaxed);
+                            self.stamper.status_text = t(lang, TextKey::Cancelling).to_string();
+                        }
+                    } else if primary_button(ui, t(lang, TextKey::StartWatermark), true) {
+                        self.start_time_stamper();
+                    }
+
+                    ui.add(
+                        egui::ProgressBar::new(self.stamper.progress)
+                            .desired_height(6.0)
+                            .fill(ACCENT_PRIMARY),
+                    );
+                    let status = if self.stamper.status_text.is_empty() {
+                        t(lang, TextKey::Ready)
+                    } else {
+                        &self.stamper.status_text
+                    };
+                    ui.label(RichText::new(status).size(11.5).color(TEXT_SECONDARY));
+                    if let Some(ref err) = self.stamper.error_text {
+                        ui.colored_label(DANGER_PRIMARY, err);
+                    }
+                });
             });
 
-            ui.horizontal(|ui| {
-                if ui.button(t(lang, TextKey::SelectOutputFolder)).clicked() && !self.stamper.busy {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.stamper.output_dir = Some(dir);
-                    }
-                }
-                ui.label(
-                    self.stamper
-                        .output_dir
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
-                );
+        egui::CentralPanel::default()
+            .frame(transparent_panel_frame().inner_margin(Margin {
+                left: 9.0,
+                right: 18.0,
+                top: 4.0,
+                bottom: 16.0,
+            }))
+            .show(ctx, |ui| {
+                card_frame().show(ui, |ui| {
+                    ui.centered_and_justified(|ui| {
+                        let max_w = (ui.available_width() - 24.0).clamp(160.0, 720.0);
+                        let max_h = (ui.available_height() - 24.0).clamp(120.0, 460.0);
+                        let preview_size = self
+                            .stamper
+                            .preview_texture
+                            .as_ref()
+                            .map(|tex| {
+                                let sz = tex.size_vec2();
+                                let scale = (max_w / sz.x.max(1.0)).min(max_h / sz.y.max(1.0));
+                                Vec2::new(sz.x * scale, sz.y * scale)
+                            })
+                            .unwrap_or(Vec2::new(max_w.min(560.0), max_h.min(350.0)));
+
+                        let (rect, _resp) = ui.allocate_exact_size(preview_size, Sense::hover());
+                        let painter = ui.painter_at(rect);
+
+                        if let Some(ref tex) = self.stamper.preview_texture {
+                            painter.image(
+                                tex.id(),
+                                rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            painter.rect_filled(rect, CORNER_RADIUS, INPUT_BG);
+                            painter.text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                t(lang, TextKey::PreviewUnavailable),
+                                egui::FontId::proportional(13.5),
+                                TEXT_SECONDARY,
+                            );
+                        }
+
+                        let box_size = Vec2::new(112.0, 40.0);
+                        let box_x = rect.min.x
+                            + (self.stamper.x_pct * (rect.width() - box_size.x)).max(0.0);
+                        let box_y = rect.min.y
+                            + (self.stamper.y_pct * (rect.height() - box_size.y)).max(0.0);
+                        let box_rect = Rect::from_min_size(Pos2::new(box_x, box_y), box_size);
+
+                        let drag_resp = ui.interact(
+                            box_rect,
+                            egui::Id::new("timestamp_drag_box"),
+                            Sense::drag(),
+                        );
+                        if drag_resp.dragged() {
+                            let delta = drag_resp.drag_delta();
+                            let (nx, ny) = drag_delta_to_normalized(
+                                self.stamper.x_pct,
+                                self.stamper.y_pct,
+                                delta.x,
+                                delta.y,
+                                (rect.width() - box_size.x).max(1.0),
+                                (rect.height() - box_size.y).max(1.0),
+                            );
+                            self.stamper.x_pct = nx;
+                            self.stamper.y_pct = ny;
+                        }
+
+                        painter.rect_filled(
+                            box_rect,
+                            4.0,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+                        );
+                        painter.rect_stroke(box_rect, 4.0, Stroke::new(2.0_f32, DANGER_PRIMARY));
+                        painter.text(
+                            box_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "2025/06/15\n14:30:05",
+                            egui::FontId::monospace(12.0),
+                            Color32::from_rgb(255, 70, 70),
+                        );
+                    });
+                });
             });
-
-            ui.separator();
-            ui.label(format!(
-                "{} X={:.0}%  Y={:.0}%  —  {}",
-                t(lang, TextKey::PositionLabel),
-                self.stamper.x_pct * 100.0,
-                self.stamper.y_pct * 100.0,
-                t(lang, TextKey::DragHint)
-            ));
-
-            // Interactive draggable preview canvas
-            let preview_size = self
-                .stamper
-                .preview_texture
-                .as_ref()
-                .map(|tex| tex.size_vec2())
-                .unwrap_or(Vec2::new(480.0, 300.0));
-
-            let (rect, _resp) = ui.allocate_exact_size(preview_size, Sense::hover());
-            let painter = ui.painter_at(rect);
-
-            if let Some(ref tex) = self.stamper.preview_texture {
-                painter.image(
-                    tex.id(),
-                    rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                painter.rect_filled(rect, 4.0, Color32::from_gray(35));
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    t(lang, TextKey::PreviewUnavailable),
-                    egui::FontId::proportional(14.0),
-                    Color32::LIGHT_GRAY,
-                );
-            }
-
-            // Draggable timestamp overlay box
-            let box_size = Vec2::new(110.0, 40.0);
-            let box_x = rect.min.x + (self.stamper.x_pct * (rect.width() - box_size.x)).max(0.0);
-            let box_y = rect.min.y + (self.stamper.y_pct * (rect.height() - box_size.y)).max(0.0);
-            let box_rect = Rect::from_min_size(Pos2::new(box_x, box_y), box_size);
-
-            let drag_resp = ui.interact(
-                box_rect,
-                egui::Id::new("timestamp_drag_box"),
-                Sense::drag(),
-            );
-            if drag_resp.dragged() {
-                let delta = drag_resp.drag_delta();
-                let (nx, ny) = drag_delta_to_normalized(
-                    self.stamper.x_pct,
-                    self.stamper.y_pct,
-                    delta.x,
-                    delta.y,
-                    (rect.width() - box_size.x).max(1.0),
-                    (rect.height() - box_size.y).max(1.0),
-                );
-                self.stamper.x_pct = nx;
-                self.stamper.y_pct = ny;
-            }
-
-            painter.rect_stroke(box_rect, 2.0, Stroke::new(2.0_f32, Color32::RED));
-            painter.text(
-                box_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "2025/06/15\n14:30:05",
-                egui::FontId::monospace(12.0),
-                Color32::RED,
-            );
-
-            ui.add_space(10.0);
-            ui.add(egui::ProgressBar::new(self.stamper.progress).show_percentage());
-            let status = if self.stamper.status_text.is_empty() {
-                t(lang, TextKey::Ready)
-            } else {
-                &self.stamper.status_text
-            };
-            ui.label(status);
-            if let Some(ref err) = self.stamper.error_text {
-                ui.colored_label(Color32::LIGHT_RED, err);
-            }
-
-            ui.add_space(8.0);
-            if self.stamper.busy {
-                if ui
-                    .button(RichText::new(t(lang, TextKey::Cancel)).color(Color32::LIGHT_RED))
-                    .clicked()
-                {
-                    self.stamper.cancel_flag.store(true, Ordering::Relaxed);
-                    self.stamper.status_text = t(lang, TextKey::Cancelling).to_string();
-                }
-            } else if ui.button(t(lang, TextKey::StartWatermark)).clicked() {
-                self.start_time_stamper();
-            }
-        });
     }
 
     fn render_sequence_builder_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(t(lang, TextKey::SequenceBuilderTitle));
-            ui.add_space(10.0);
+        egui::CentralPanel::default()
+            .frame(transparent_panel_frame().inner_margin(Margin::same(24.0)))
+            .show(ctx, |ui| {
+                centered_studio_card(ui, |ui| {
+                    ui.label(
+                        RichText::new(t(lang, TextKey::SequenceBuilderTitle))
+                            .size(18.0)
+                            .strong(),
+                    );
+                    ui.add_space(8.0);
 
-            ui.horizontal(|ui| {
-                if ui.button(t(lang, TextKey::SelectInputFolder)).clicked() && !self.sequence.busy {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.sequence.input_dir = Some(dir);
+                    if folder_picker_button(
+                        ui,
+                        t(lang, TextKey::SelectInputFolder),
+                        self.sequence.input_dir.as_ref(),
+                        t(lang, TextKey::NoFolderSelected),
+                        !self.sequence.busy,
+                    ) {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.sequence.input_dir = Some(dir);
+                        }
                     }
-                }
-                ui.label(
-                    self.sequence
-                        .input_dir
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
-                );
-            });
 
-            if !self.sequence.in_place {
-                ui.horizontal(|ui| {
-                    if ui.button(t(lang, TextKey::SelectOutputFolder)).clicked()
-                        && !self.sequence.busy
+                    if !self.sequence.in_place
+                        && folder_picker_button(
+                            ui,
+                            t(lang, TextKey::SelectOutputFolder),
+                            self.sequence.output_dir.as_ref(),
+                            t(lang, TextKey::NoFolderSelected),
+                            !self.sequence.busy,
+                        )
                     {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             self.sequence.output_dir = Some(dir);
                         }
                     }
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(t(lang, TextKey::InPlaceCheckbox));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            toggle_switch(ui, &mut self.sequence.in_place);
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    let preview_prefix = if self.sequence.prefix.trim().is_empty() {
+                        "timelapse"
+                    } else {
+                        self.sequence.prefix.trim()
+                    };
                     ui.label(
-                        self.sequence
-                            .output_dir
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
+                        RichText::new(format!(
+                            "{}  ({preview_prefix}_000001.jpg)",
+                            t(lang, TextKey::FilePrefixLabel)
+                        ))
+                        .size(12.0)
+                        .color(TEXT_SECONDARY),
                     );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sequence.prefix)
+                            .desired_width(f32::INFINITY),
+                    );
+
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::ProgressBar::new(self.sequence.progress)
+                            .desired_height(6.0)
+                            .fill(ACCENT_PRIMARY),
+                    );
+                    let status = if self.sequence.status_text.is_empty() {
+                        t(lang, TextKey::Ready)
+                    } else {
+                        &self.sequence.status_text
+                    };
+                    ui.label(RichText::new(status).size(12.0).color(TEXT_SECONDARY));
+                    if let Some(ref err) = self.sequence.error_text {
+                        ui.colored_label(DANGER_PRIMARY, err);
+                    }
+
+                    ui.add_space(6.0);
+                    if self.sequence.busy {
+                        if danger_button(ui, t(lang, TextKey::Cancel)) {
+                            self.sequence.cancel_flag.store(true, Ordering::Relaxed);
+                            self.sequence.status_text = t(lang, TextKey::Cancelling).to_string();
+                        }
+                    } else if primary_button(ui, t(lang, TextKey::StartSequenceExport), true) {
+                        self.start_sequence_builder();
+                    }
                 });
-            }
-
-            ui.checkbox(
-                &mut self.sequence.in_place,
-                t(lang, TextKey::InPlaceCheckbox),
-            );
-
-            ui.horizontal(|ui| {
-                ui.label(t(lang, TextKey::FilePrefixLabel));
-                ui.text_edit_singleline(&mut self.sequence.prefix);
             });
-
-            ui.add_space(10.0);
-            ui.add(egui::ProgressBar::new(self.sequence.progress).show_percentage());
-            let status = if self.sequence.status_text.is_empty() {
-                t(lang, TextKey::Ready)
-            } else {
-                &self.sequence.status_text
-            };
-            ui.label(status);
-            if let Some(ref err) = self.sequence.error_text {
-                ui.colored_label(Color32::LIGHT_RED, err);
-            }
-
-            ui.add_space(10.0);
-            if self.sequence.busy {
-                if ui
-                    .button(RichText::new(t(lang, TextKey::Cancel)).color(Color32::LIGHT_RED))
-                    .clicked()
-                {
-                    self.sequence.cancel_flag.store(true, Ordering::Relaxed);
-                    self.sequence.status_text = t(lang, TextKey::Cancelling).to_string();
-                }
-            } else if ui.button(t(lang, TextKey::StartSequenceExport)).clicked() {
-                self.start_sequence_builder();
-            }
-        });
     }
 
     fn render_quick_timelapse_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(t(lang, TextKey::QuickTimelapseTitle));
-            ui.add_space(10.0);
+        egui::CentralPanel::default()
+            .frame(transparent_panel_frame().inner_margin(Margin::same(24.0)))
+            .show(ctx, |ui| {
+                centered_studio_card(ui, |ui| {
+                    ui.label(
+                        RichText::new(t(lang, TextKey::QuickTimelapseTitle))
+                            .size(18.0)
+                            .strong(),
+                    );
+                    ui.add_space(8.0);
 
-            ui.horizontal(|ui| {
-                if ui.button(t(lang, TextKey::SelectSource)).clicked() && !self.timelapse.busy {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        self.timelapse.source_dir = Some(dir);
-                    }
-                }
-                ui.label(
-                    self.timelapse
-                        .source_dir
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| t(lang, TextKey::NoFolderSelected).to_string()),
-                );
-            });
-
-            ui.horizontal(|ui| {
-                if ui.button(t(lang, TextKey::ChooseVideoOutput)).clicked() && !self.timelapse.busy
-                {
-                    if let Some(file) = rfd::FileDialog::new()
-                        .add_filter("MP4 Video", &["mp4"])
-                        .set_file_name("timelapse.mp4")
-                        .save_file()
-                    {
-                        self.timelapse.output_file = Some(file);
-                    }
-                }
-                ui.label(
-                    self.timelapse
-                        .output_file
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| t(lang, TextKey::NoFileSelected).to_string()),
-                );
-            });
-
-            ui.horizontal(|ui| {
-                ui.label(t(lang, TextKey::DurationSecsLabel));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.timelapse.duration_secs)
-                        .desired_width(60.0),
-                );
-                ui.label(t(lang, TextKey::FpsLabel));
-                egui::ComboBox::from_id_salt("fps_combo")
-                    .selected_text(&self.timelapse.fps)
-                    .show_ui(ui, |ui| {
-                        for v in ["24", "25", "30", "60"] {
-                            ui.selectable_value(&mut self.timelapse.fps, v.to_string(), v);
+                    if folder_picker_button(
+                        ui,
+                        t(lang, TextKey::SelectSource),
+                        self.timelapse.source_dir.as_ref(),
+                        t(lang, TextKey::NoFolderSelected),
+                        !self.timelapse.busy,
+                    ) {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            self.timelapse.source_dir = Some(dir);
                         }
+                    }
+
+                    if folder_picker_button(
+                        ui,
+                        t(lang, TextKey::ChooseVideoOutput),
+                        self.timelapse.output_file.as_ref(),
+                        t(lang, TextKey::NoFileSelected),
+                        !self.timelapse.busy,
+                    ) {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .add_filter("MP4 Video", &["mp4"])
+                            .set_file_name("timelapse.mp4")
+                            .save_file()
+                        {
+                            self.timelapse.output_file = Some(file);
+                        }
+                    }
+
+                    ui.add_space(4.0);
+                    ui.columns(2, |cols| {
+                        cols[0].label(
+                            RichText::new(t(lang, TextKey::DurationSecsLabel))
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        cols[0].add(
+                            egui::TextEdit::singleline(&mut self.timelapse.duration_secs)
+                                .desired_width(f32::INFINITY),
+                        );
+
+                        cols[1].label(
+                            RichText::new(t(lang, TextKey::FpsLabel))
+                                .size(12.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        egui::ComboBox::from_id_salt("fps_combo")
+                            .width(cols[1].available_width())
+                            .selected_text(&self.timelapse.fps)
+                            .show_ui(&mut cols[1], |ui| {
+                                for v in ["24", "25", "30", "60"] {
+                                    ui.selectable_value(&mut self.timelapse.fps, v.to_string(), v);
+                                }
+                            });
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(t(lang, TextKey::AntiFlickerFadeCheckbox));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            toggle_switch(ui, &mut self.timelapse.anti_flicker_fade);
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::ProgressBar::new(self.timelapse.progress)
+                            .desired_height(6.0)
+                            .fill(ACCENT_PRIMARY),
+                    );
+                    let status = if self.timelapse.status_text.is_empty() {
+                        t(lang, TextKey::Ready)
+                    } else {
+                        &self.timelapse.status_text
+                    };
+                    ui.label(RichText::new(status).size(12.0).color(TEXT_SECONDARY));
+                    if let Some(ref err) = self.timelapse.error_text {
+                        ui.colored_label(DANGER_PRIMARY, err);
+                    }
+
+                    ui.add_space(6.0);
+                    if self.timelapse.busy {
+                        if danger_button(ui, t(lang, TextKey::Cancel)) {
+                            self.timelapse.cancel_flag.store(true, Ordering::Relaxed);
+                            self.timelapse.status_text = t(lang, TextKey::Cancelling).to_string();
+                        }
+                    } else if primary_button(ui, t(lang, TextKey::GenerateTimelapse), true) {
+                        self.start_quick_timelapse();
+                    }
+                });
+            });
+    }
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str, badge: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(11.0)
+                .strong()
+                .color(TEXT_SECONDARY),
+        );
+        if let Some(b) = badge {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                Frame::none()
+                    .fill(ACCENT_SOFT)
+                    .rounding(Rounding::same(99.0))
+                    .inner_margin(Margin::symmetric(8.0, 2.0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(b).size(11.0).strong().color(ACCENT_PRIMARY));
                     });
             });
+        }
+    });
+}
 
-            ui.checkbox(
-                &mut self.timelapse.anti_flicker_fade,
-                t(lang, TextKey::AntiFlickerFadeCheckbox),
+fn folder_picker_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    path: Option<&PathBuf>,
+    placeholder: &str,
+    enabled: bool,
+) -> bool {
+    let display_path = path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| placeholder.to_string());
+
+    let mut clicked = false;
+    ui.add_enabled_ui(enabled, |ui| {
+        let resp = Frame::none()
+            .fill(INPUT_BG)
+            .stroke(Stroke::new(1.0_f32, INPUT_BORDER))
+            .rounding(Rounding::same(CORNER_RADIUS))
+            .inner_margin(Margin::symmetric(10.0, 8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(label).size(12.0).strong().color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new(display_path)
+                            .size(11.0)
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                });
+            })
+            .response
+            .interact(Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_stroke(
+                resp.rect,
+                Rounding::same(CORNER_RADIUS),
+                Stroke::new(1.0_f32, ACCENT_PRIMARY),
             );
+            ui.painter()
+                .rect_filled(resp.rect, Rounding::same(CORNER_RADIUS), HOVER_BG);
+        }
+        clicked = resp.clicked();
+    });
+    clicked
+}
 
-            ui.add_space(10.0);
-            ui.add(egui::ProgressBar::new(self.timelapse.progress).show_percentage());
-            let status = if self.timelapse.status_text.is_empty() {
-                t(lang, TextKey::Ready)
-            } else {
-                &self.timelapse.status_text
-            };
-            ui.label(status);
-            if let Some(ref err) = self.timelapse.error_text {
-                ui.colored_label(Color32::LIGHT_RED, err);
-            }
+fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
+            .fill(ACCENT_PRIMARY)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(CORNER_RADIUS))
+            .min_size(Vec2::new(ui.available_width(), 38.0)),
+    )
+    .clicked()
+}
 
-            ui.add_space(10.0);
-            if self.timelapse.busy {
-                if ui
-                    .button(RichText::new(t(lang, TextKey::Cancel)).color(Color32::LIGHT_RED))
-                    .clicked()
-                {
-                    self.timelapse.cancel_flag.store(true, Ordering::Relaxed);
-                    self.timelapse.status_text = t(lang, TextKey::Cancelling).to_string();
-                }
-            } else if ui.button(t(lang, TextKey::GenerateTimelapse)).clicked() {
-                self.start_quick_timelapse();
-            }
+fn success_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
+            .fill(SUCCESS_PRIMARY)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(CORNER_RADIUS))
+            .min_size(Vec2::new(0.0, 34.0)),
+    )
+    .clicked()
+}
+
+fn danger_button(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
+            .fill(DANGER_PRIMARY)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(CORNER_RADIUS))
+            .min_size(Vec2::new(ui.available_width(), 38.0)),
+    )
+    .clicked()
+}
+
+fn centered_studio_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let card_w = ui.available_width().min(560.0);
+    let side_pad = ((ui.available_width() - card_w) * 0.5).max(0.0);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.add_space(side_pad);
+            ui.allocate_ui_with_layout(
+                Vec2::new(card_w, ui.available_height()),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    card_frame()
+                        .inner_margin(Margin::symmetric(24.0, 22.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            add_contents(ui);
+                        });
+                },
+            );
         });
-    }
+    });
 }
 
 impl eframe::App for HerolapseApp {

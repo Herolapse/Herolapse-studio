@@ -21,6 +21,7 @@ fast_image_resize = { version = "5", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "bmp", "ico"] }
 kamadak-exif = "0.5"
 rayon = "1.10"
+resvg = "0.44"
 rfd = "0.15"
 rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror = "2"

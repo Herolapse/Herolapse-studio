@@ -1,15 +1,17 @@
 ---
 id: SPEC-008
 title: "Branded Studio Dark Theme & UI Polish"
-status: approved
+status: completed
 depends_on:
   - SPEC-007
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/ui_studio_theme.rs
 ---
+
 
 
 # SPEC-008: Branded Studio Dark Theme & UI Polish
