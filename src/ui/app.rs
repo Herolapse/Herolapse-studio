@@ -1709,59 +1709,68 @@ impl HerolapseApp {
                                     .as_deref()
                                     .unwrap_or("--")
                                     .to_string();
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if let Some(ref cur) = self.hero.selected_preset {
-                                        if ui
-                                            .add_sized(
-                                                [68.0, 32.0],
-                                                egui::Button::new(t(lang, TextKey::DeletePreset)),
-                                            )
-                                            .clicked()
-                                        {
-                                            delete_preset_name = Some(cur.clone());
-                                        }
-                                    }
-                                    let combo_w = ui.available_width().max(80.0);
-                                    egui::ComboBox::from_id_salt("preset_selector")
-                                        .width(combo_w)
-                                        .selected_text(&sel_label)
-                                        .show_ui(ui, |ui| {
-                                            for preset in &self.settings.presets {
-                                                if ui
-                                                    .selectable_label(
-                                                        self.hero.selected_preset.as_deref()
-                                                            == Some(preset.name.as_str()),
-                                                        &preset.name,
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.hero.selected_preset =
-                                                        Some(preset.name.clone());
-                                                    apply_preset_opt = Some(preset.clone());
-                                                }
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if let Some(ref cur) = self.hero.selected_preset {
+                                            if ui
+                                                .add_sized(
+                                                    [68.0, 32.0],
+                                                    egui::Button::new(t(
+                                                        lang,
+                                                        TextKey::DeletePreset,
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                delete_preset_name = Some(cur.clone());
                                             }
-                                        });
+                                        }
+                                        let combo_w = ui.available_width().max(80.0);
+                                        egui::ComboBox::from_id_salt("preset_selector")
+                                            .width(combo_w)
+                                            .selected_text(&sel_label)
+                                            .show_ui(ui, |ui| {
+                                                for preset in &self.settings.presets {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.hero.selected_preset.as_deref()
+                                                                == Some(preset.name.as_str()),
+                                                            &preset.name,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.hero.selected_preset =
+                                                            Some(preset.name.clone());
+                                                        apply_preset_opt = Some(preset.clone());
+                                                    }
+                                                }
+                                            });
+                                    });
                                 });
                             }
 
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add_sized(
-                                        [68.0, 32.0],
-                                        egui::Button::new(t(lang, TextKey::SavePreset)),
-                                    )
-                                    .clicked()
-                                {
-                                    save_preset_clicked = true;
-                                }
-                                let edit_w = ui.available_width().max(80.0);
-                                ui.add_sized(
-                                    [edit_w, 32.0],
-                                    egui::TextEdit::singleline(&mut self.hero.preset_name_input)
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add_sized(
+                                            [68.0, 32.0],
+                                            egui::Button::new(t(lang, TextKey::SavePreset)),
+                                        )
+                                        .clicked()
+                                    {
+                                        save_preset_clicked = true;
+                                    }
+                                    let edit_w = ui.available_width().max(80.0);
+                                    ui.add_sized(
+                                        [edit_w, 32.0],
+                                        egui::TextEdit::singleline(
+                                            &mut self.hero.preset_name_input,
+                                        )
                                         .margin(Margin::symmetric(10.0, 7.0))
                                         .vertical_align(Align::Center)
                                         .hint_text(t(lang, TextKey::PresetNamePlaceholder)),
-                                );
+                                    );
+                                });
                             });
                         });
 
@@ -3009,27 +3018,36 @@ fn filtered_selection_banner(ui: &mut egui::Ui, lang: Language, count: usize) ->
         .fill(ACCENT_SOFT)
         .stroke(Stroke::new(1.0_f32, ACCENT_PRIMARY))
         .rounding(Rounding::same(CORNER_RADIUS))
-        .inner_margin(Margin::symmetric(10.0, 6.0))
+        .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button(t(lang, TextKey::ClearSelection)).clicked() {
-                    cleared = true;
-                }
-                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "{} {}",
-                                t(lang, TextKey::UsingFilteredSelection),
-                                count
-                            ))
-                            .size(12.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                        )
-                        .wrap(),
-                    );
+            let total_w = ui.available_width();
+            ui.set_width(total_w);
+            ui.horizontal(|ui| {
+                let btn_reserve = 72.0_f32;
+                let label_w = (total_w - btn_reserve - 8.0).max(80.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(label_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    t(lang, TextKey::UsingFilteredSelection),
+                                    count
+                                ))
+                                .size(12.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button(t(lang, TextKey::ClearSelection)).clicked() {
+                        cleared = true;
+                    }
                 });
             });
         });
