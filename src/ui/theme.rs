@@ -107,9 +107,30 @@ pub fn apply_studio_theme(ctx: &egui::Context) {
 
     ctx.style_mut(|style| {
         style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-        style.spacing.button_padding = Vec2::new(12.0, 7.0);
+        style.spacing.button_padding = Vec2::new(12.0, 8.0);
         style.spacing.window_margin = Margin::same(12.0);
-        style.spacing.interact_size.y = 28.0;
+        style.spacing.interact_size.y = 34.0;
+
+        style.text_styles.insert(
+            egui::TextStyle::Body,
+            egui::FontId::new(14.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(14.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::new(12.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Monospace,
+            egui::FontId::new(13.0, FontFamily::Monospace),
+        );
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::new(20.0, FontFamily::Proportional),
+        );
     });
 }
 

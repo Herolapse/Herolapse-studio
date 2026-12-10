@@ -5,8 +5,8 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 
 use egui::{
-    Align, Color32, ColorImage, Frame, Layout, Margin, Pos2, Rect, RichText, Rounding, Sense,
-    Stroke, TextureHandle, TextureOptions, Vec2,
+    Align, Color32, ColorImage, Frame, ImageSource, Layout, Margin, Pos2, Rect, RichText, Rounding,
+    Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
 
 use crate::core::hero_select::{
@@ -18,6 +18,7 @@ use crate::core::sequence_builder::{build_sequence, SequenceMode, SequencePhase,
 use crate::core::time_stamper::{stamp_directory, StampReport, WatermarkConfig, WatermarkPosition};
 use crate::error::{AppError, Result};
 use crate::ui::i18n::{t, Language, TextKey};
+use crate::ui::icons::{IconCache, IconKind};
 use crate::ui::theme::{
     self, apply_studio_theme, card_frame, generate_ambient_background, load_embedded_brand_logo,
     toggle_switch, transparent_panel_frame, ACCENT_PRIMARY, ACCENT_SOFT, CARD_BG, CARD_BORDER,
@@ -85,6 +86,24 @@ pub fn drag_delta_to_normalized(
     };
 
     ((base_x + dx).clamp(0.0, 1.0), (base_y + dy).clamp(0.0, 1.0))
+}
+
+pub fn fit_preview_size(img_w: f32, img_h: f32, avail_w: f32, avail_h: f32) -> Vec2 {
+    if !img_w.is_finite()
+        || !img_h.is_finite()
+        || !avail_w.is_finite()
+        || !avail_h.is_finite()
+        || img_w <= 0.0
+        || img_h <= 0.0
+        || avail_w <= 0.0
+        || avail_h <= 0.0
+    {
+        return Vec2::ZERO;
+    }
+    let max_w = avail_w * 0.92;
+    let max_h = avail_h * 0.92;
+    let scale = (max_w / img_w).min(max_h / img_h);
+    Vec2::new(img_w * scale, img_h * scale)
 }
 
 enum HeroWorkerMsg {
@@ -282,6 +301,7 @@ pub struct HerolapseApp {
     active_tab: ActiveTab,
     bg_texture: Option<TextureHandle>,
     logo_texture: Option<TextureHandle>,
+    icons: IconCache,
     theme_applied: bool,
     hero: HeroSelectTabState,
     stamper: TimeStamperTabState,
@@ -302,6 +322,7 @@ impl HerolapseApp {
             active_tab: ActiveTab::HeroSelect,
             bg_texture: None,
             logo_texture: None,
+            icons: IconCache::default(),
             theme_applied: false,
             hero: HeroSelectTabState::default(),
             stamper: TimeStamperTabState::default(),
@@ -608,7 +629,7 @@ impl HerolapseApp {
 
         if let Some(first) = jpegs.first() {
             if let Ok(img) = image::open(first) {
-                let thumb = img.thumbnail(680, 440).to_rgba8();
+                let thumb = img.thumbnail(1440, 960).to_rgba8();
                 let size = [thumb.width() as usize, thumb.height() as usize];
                 self.stamper.preview_image_bytes =
                     Some(ColorImage::from_rgba_unmultiplied(size, &thumb));
@@ -969,33 +990,39 @@ impl HerolapseApp {
 
         let lang = self.language;
 
-        // Divider-free top navigation bar with brand logo & borderless taller tab switcher
+        // Divider-free top navigation bar with brand logo & borderless taller tab switcher with icons
         egui::TopBottomPanel::top("top_bar")
             .frame(transparent_panel_frame().inner_margin(Margin::symmetric(18.0, 12.0)))
             .show_separator_line(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    // Left: SVG brand logo + Herolapse Studio
                     if let Some(ref logo) = self.logo_texture {
-                        ui.image((logo.id(), Vec2::splat(28.0)));
+                        ui.image((logo.id(), Vec2::splat(30.0)));
                     }
                     ui.label(
                         RichText::new(t(lang, TextKey::AppTitle))
-                            .size(16.0)
+                            .size(17.5)
                             .strong()
                             .color(TEXT_PRIMARY),
                     );
 
                     ui.add_space(20.0);
 
-                    // Center: Borderless, container-less taller tab buttons
                     let tabs = [
-                        (ActiveTab::HeroSelect, TextKey::TabHeroSelect),
-                        (ActiveTab::TimeStamper, TextKey::TabTimeStamper),
-                        (ActiveTab::SequenceBuilder, TextKey::TabSequenceBuilder),
-                        (ActiveTab::QuickTimelapse, TextKey::TabQuickTimelapse),
+                        (ActiveTab::HeroSelect, TextKey::TabHeroSelect, IconKind::Grid),
+                        (ActiveTab::TimeStamper, TextKey::TabTimeStamper, IconKind::Clock),
+                        (
+                            ActiveTab::SequenceBuilder,
+                            TextKey::TabSequenceBuilder,
+                            IconKind::Sequence,
+                        ),
+                        (
+                            ActiveTab::QuickTimelapse,
+                            TextKey::TabQuickTimelapse,
+                            IconKind::Video,
+                        ),
                     ];
-                    for (tab, key) in tabs {
+                    for (tab, key, icon_kind) in tabs {
                         let active = self.active_tab == tab;
                         let fill = if active {
                             ACCENT_PRIMARY
@@ -1007,22 +1034,27 @@ impl HerolapseApp {
                         } else {
                             TEXT_SECONDARY
                         };
-                        let btn = egui::Button::new(
-                            RichText::new(t(lang, key))
-                                .size(13.5)
-                                .color(text_color)
-                                .strong(),
-                        )
+                        let label = RichText::new(t(lang, key))
+                            .size(14.5)
+                            .color(text_color)
+                            .strong();
+                        let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active) {
+                            egui::Button::image_and_text(
+                                ImageSource::from((tex.id(), Vec2::splat(16.0))),
+                                label,
+                            )
+                        } else {
+                            egui::Button::new(label)
+                        }
                         .fill(fill)
                         .stroke(Stroke::NONE)
                         .rounding(Rounding::same(CORNER_RADIUS))
-                        .min_size(Vec2::new(0.0, 38.0));
+                        .min_size(Vec2::new(0.0, 40.0));
                         if ui.add(btn).clicked() {
                             self.active_tab = tab;
                         }
                     }
 
-                    // Right: Language selector
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         egui::ComboBox::from_id_salt("lang_selector")
                             .selected_text(match self.language {
@@ -1047,6 +1079,10 @@ impl HerolapseApp {
 
     fn render_hero_select_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
+        let folder_icon = self.icons.get(ctx, IconKind::Folder, false);
+        let filter_icon = self.icons.get(ctx, IconKind::Filter, true);
+        let copy_icon = self.icons.get(ctx, IconKind::Copy, true);
+        let cancel_icon = self.icons.get(ctx, IconKind::Cancel, true);
 
         if self.hero.textures_dirty {
             self.hero.page_textures = self
@@ -1071,9 +1107,8 @@ impl HerolapseApp {
             self.hero.textures_dirty = false;
         }
 
-        // Left inspector: divider-free transparent SidePanel holding floating cards
         egui::SidePanel::left("hero_left")
-            .default_width(320.0)
+            .default_width(330.0)
             .resizable(false)
             .frame(transparent_panel_frame().inner_margin(Margin {
                 left: 18.0,
@@ -1094,6 +1129,7 @@ impl HerolapseApp {
                             t(lang, TextKey::SelectSource),
                             self.hero.source_dir.as_ref(),
                             t(lang, TextKey::NoFolderSelected),
+                            folder_icon.as_ref(),
                             !self.hero.busy,
                         ) {
                             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1106,6 +1142,7 @@ impl HerolapseApp {
                             t(lang, TextKey::SelectDestination),
                             self.hero.dest_dir.as_ref(),
                             t(lang, TextKey::NoFolderSelected),
+                            folder_icon.as_ref(),
                             true,
                         ) {
                             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1116,41 +1153,29 @@ impl HerolapseApp {
 
                     ui.add_space(10.0);
 
-                    // Card 2: Schedule (2-column Date/Time + 7 pill day toggles)
+                    // Card 2: Schedule
                     card_frame().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         section_title(ui, t(lang, TextKey::DateRangeLabel), None);
 
                         ui.columns(2, |cols| {
-                            cols[0].add(
-                                egui::TextEdit::singleline(&mut self.hero.start_date)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            cols[1].add(
-                                egui::TextEdit::singleline(&mut self.hero.end_date)
-                                    .desired_width(f32::INFINITY),
-                            );
+                            styled_text_edit(&mut cols[0], &mut self.hero.start_date);
+                            styled_text_edit(&mut cols[1], &mut self.hero.end_date);
                         });
 
                         ui.label(
                             RichText::new(t(lang, TextKey::TimeRangeLabel))
-                                .size(11.0)
+                                .size(12.5)
                                 .color(TEXT_SECONDARY),
                         );
                         ui.columns(2, |cols| {
-                            cols[0].add(
-                                egui::TextEdit::singleline(&mut self.hero.start_time)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            cols[1].add(
-                                egui::TextEdit::singleline(&mut self.hero.end_time)
-                                    .desired_width(f32::INFINITY),
-                            );
+                            styled_text_edit(&mut cols[0], &mut self.hero.start_time);
+                            styled_text_edit(&mut cols[1], &mut self.hero.end_time);
                         });
 
                         ui.label(
                             RichText::new(t(lang, TextKey::WeekdaysLabel))
-                                .size(11.0)
+                                .size(12.5)
                                 .color(TEXT_SECONDARY),
                         );
                         let day_keys = [
@@ -1169,7 +1194,7 @@ impl HerolapseApp {
                                 let short: String = lbl.chars().take(1).collect();
                                 let btn = egui::Button::new(
                                     RichText::new(short)
-                                        .size(11.0)
+                                        .size(12.5)
                                         .strong()
                                         .color(if on { Color32::WHITE } else { TEXT_SECONDARY }),
                                 )
@@ -1178,9 +1203,11 @@ impl HerolapseApp {
                                     1.0_f32,
                                     if on { ACCENT_PRIMARY } else { INPUT_BORDER },
                                 ))
-                                .rounding(Rounding::same(CORNER_RADIUS))
-                                .min_size(Vec2::new(cols[i].available_width(), 26.0));
-                                if cols[i].add(btn).clicked() {
+                                .rounding(Rounding::same(CORNER_RADIUS));
+                                if cols[i]
+                                    .add_sized([cols[i].available_width(), 28.0], btn)
+                                    .clicked()
+                                {
                                     self.hero.days_enabled[i] = !on;
                                 }
                             }
@@ -1198,7 +1225,6 @@ impl HerolapseApp {
                             .map(|(lo, hi)| format!("{lo:.1} – {hi:.1} EV"));
                         section_title(ui, t(lang, TextKey::EvFilterTitle), ev_badge.as_deref());
 
-                        // Subtle visual EV range bar
                         let (bar_rect, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 6.0),
                             Sense::hover(),
@@ -1211,14 +1237,8 @@ impl HerolapseApp {
                         ui.painter().rect_filled(fill_rect, 3.0, ACCENT_PRIMARY);
 
                         ui.columns(2, |cols| {
-                            cols[0].add(
-                                egui::TextEdit::singleline(&mut self.hero.min_ev)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            cols[1].add(
-                                egui::TextEdit::singleline(&mut self.hero.max_ev)
-                                    .desired_width(f32::INFINITY),
-                            );
+                            styled_text_edit(&mut cols[0], &mut self.hero.min_ev);
+                            styled_text_edit(&mut cols[1], &mut self.hero.max_ev);
                         });
                     });
 
@@ -1249,13 +1269,14 @@ impl HerolapseApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(t(lang, TextKey::SharpnessThreshold))
-                                    .size(11.5)
+                                    .size(13.0)
                                     .color(TEXT_SECONDARY),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.hero.sharpness_threshold)
-                                        .desired_width(76.0),
+                                        .margin(Margin::symmetric(8.0, 6.0))
+                                        .desired_width(80.0),
                                 );
                             });
                         });
@@ -1265,7 +1286,7 @@ impl HerolapseApp {
                                     "{} {mean:.1} / {rec:.1}",
                                     t(lang, TextKey::DatasetSharpnessInfo)
                                 ))
-                                .size(11.0)
+                                .size(12.0)
                                 .color(TEXT_MUTED),
                             );
                         }
@@ -1277,11 +1298,16 @@ impl HerolapseApp {
                     card_frame().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         if self.hero.busy {
-                            if danger_button(ui, t(lang, TextKey::Cancel)) {
+                            if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon.as_ref()) {
                                 self.hero.cancel_flag.store(true, Ordering::Relaxed);
                                 self.hero.status_text = t(lang, TextKey::Cancelling).to_string();
                             }
-                        } else if primary_button(ui, t(lang, TextKey::ApplyFilters), true) {
+                        } else if primary_button(
+                            ui,
+                            t(lang, TextKey::ApplyFilters),
+                            filter_icon.as_ref(),
+                            true,
+                        ) {
                             self.apply_hero_filters();
                         }
 
@@ -1295,7 +1321,7 @@ impl HerolapseApp {
                         } else {
                             &self.hero.status_text
                         };
-                        ui.label(RichText::new(status).size(11.5).color(TEXT_SECONDARY));
+                        ui.label(RichText::new(status).size(12.5).color(TEXT_SECONDARY));
                         if let Some(ref err) = self.hero.error_text {
                             ui.colored_label(DANGER_PRIMARY, err);
                         }
@@ -1303,7 +1329,7 @@ impl HerolapseApp {
                 });
             });
 
-        // Right Workspace: floating top bar + gallery/empty state + bottom pagination
+        // Right Workspace: floating top bar + full-height gallery/empty card + docked pagination
         egui::CentralPanel::default()
             .frame(transparent_panel_frame().inner_margin(Margin {
                 left: 9.0,
@@ -1312,12 +1338,11 @@ impl HerolapseApp {
                 bottom: 16.0,
             }))
             .show(ctx, |ui| {
-                // Floating summary header card
                 card_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("{}", self.hero.total_filtered))
-                                .size(15.0)
+                                .size(16.0)
                                 .strong()
                                 .color(TEXT_PRIMARY),
                         );
@@ -1327,7 +1352,7 @@ impl HerolapseApp {
                                 self.hero.total_indexed,
                                 t(lang, TextKey::ShowingCount)
                             ))
-                            .size(13.0)
+                            .size(14.0)
                             .color(TEXT_SECONDARY),
                         );
 
@@ -1338,6 +1363,7 @@ impl HerolapseApp {
                             if success_button(
                                 ui,
                                 t(lang, TextKey::CopyFilteredPhotos),
+                                copy_icon.as_ref(),
                                 can_copy,
                             ) {
                                 self.start_hero_copy();
@@ -1348,42 +1374,34 @@ impl HerolapseApp {
 
                 ui.add_space(12.0);
 
-                // Docked bottom pagination bar
                 let total_pages = (self.hero.total_filtered.div_ceil(self.hero.page_size)).max(1);
-                let gallery_h = (ui.available_height() - 44.0).max(80.0);
+                let gallery_h = (ui.available_height() - 48.0).max(100.0);
+                let gallery_w = ui.available_width();
 
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), gallery_h),
-                    Layout::top_down(Align::LEFT),
-                    |ui| {
-                        if self.hero.page_photos.is_empty() {
-                            // Centered empty state card with brand logo
-                            ui.centered_and_justified(|ui| {
-                                Frame::none()
-                                    .fill(CARD_BG)
-                                    .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-                                    .rounding(Rounding::same(CORNER_RADIUS))
-                                    .inner_margin(Margin::symmetric(36.0, 28.0))
-                                    .show(ui, |ui| {
-                                        ui.vertical_centered(|ui| {
-                                            if let Some(ref logo) = self.logo_texture {
-                                                ui.image((logo.id(), Vec2::splat(44.0)));
-                                                ui.add_space(8.0);
-                                            }
-                                            ui.label(
-                                                RichText::new(t(lang, TextKey::AppTitle))
-                                                    .size(16.0)
-                                                    .strong(),
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new(t(lang, TextKey::NoFolderSelected))
-                                                    .color(TEXT_SECONDARY),
-                                            );
-                                        });
-                                    });
-                            });
-                        } else {
+                if self.hero.page_photos.is_empty() {
+                    // Full-height empty state card with centered larger message only (no repeated logo/title)
+                    Frame::none()
+                        .fill(CARD_BG)
+                        .stroke(Stroke::new(1.0_f32, CARD_BORDER))
+                        .rounding(Rounding::same(CORNER_RADIUS))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(gallery_w, gallery_h),
+                                Layout::centered_and_justified(egui::Direction::TopDown),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(t(lang, TextKey::NoFolderSelected))
+                                            .size(20.0)
+                                            .color(TEXT_SECONDARY),
+                                    );
+                                },
+                            );
+                        });
+                } else {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(gallery_w, gallery_h),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 egui::Grid::new("hero_thumb_grid")
                                     .spacing([14.0, 14.0])
@@ -1401,21 +1419,21 @@ impl HerolapseApp {
                                                             self.hero.page_textures.get(idx)
                                                         {
                                                             let sz = tex.size_vec2();
-                                                            let scale = 170.0 / sz.y.max(1.0);
+                                                            let scale = 175.0 / sz.y.max(1.0);
                                                             ui.image((
                                                                 tex.id(),
-                                                                Vec2::new(sz.x * scale, 170.0),
+                                                                Vec2::new(sz.x * scale, 175.0),
                                                             ));
                                                         }
                                                         ui.add_space(4.0);
                                                         ui.label(
                                                             RichText::new(&photo.filename)
-                                                                .size(12.0)
+                                                                .size(13.0)
                                                                 .strong(),
                                                         );
                                                         ui.label(
                                                             RichText::new(&photo.date_taken)
-                                                                .size(11.0)
+                                                                .size(12.0)
                                                                 .color(TEXT_SECONDARY),
                                                         );
                                                     });
@@ -1426,14 +1444,14 @@ impl HerolapseApp {
                                         }
                                     });
                             });
-                        }
-                    },
-                );
+                        },
+                    );
+                }
 
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let bar_w = ui.available_width();
-                    let pad = ((bar_w - 280.0) * 0.5).max(0.0);
+                    let pad = ((bar_w - 300.0) * 0.5).max(0.0);
                     ui.add_space(pad);
                     if ui
                         .add_enabled(
@@ -1452,6 +1470,7 @@ impl HerolapseApp {
                             self.hero.current_page + 1,
                             total_pages
                         ))
+                        .size(14.0)
                         .color(TEXT_SECONDARY)
                         .strong(),
                     );
@@ -1471,6 +1490,9 @@ impl HerolapseApp {
 
     fn render_time_stamper_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
+        let folder_icon = self.icons.get(ctx, IconKind::Folder, false);
+        let play_icon = self.icons.get(ctx, IconKind::Play, true);
+        let cancel_icon = self.icons.get(ctx, IconKind::Cancel, true);
 
         if self.stamper.preview_dirty {
             self.stamper.preview_texture = self.stamper.preview_image_bytes.as_ref().map(|img| {
@@ -1480,7 +1502,7 @@ impl HerolapseApp {
         }
 
         egui::SidePanel::left("stamper_left")
-            .default_width(320.0)
+            .default_width(330.0)
             .resizable(false)
             .frame(transparent_panel_frame().inner_margin(Margin {
                 left: 18.0,
@@ -1499,6 +1521,7 @@ impl HerolapseApp {
                         t(lang, TextKey::SelectInputFolder),
                         self.stamper.input_dir.as_ref(),
                         t(lang, TextKey::NoFolderSelected),
+                        folder_icon.as_ref(),
                         !self.stamper.busy,
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1512,6 +1535,7 @@ impl HerolapseApp {
                         t(lang, TextKey::SelectOutputFolder),
                         self.stamper.output_dir.as_ref(),
                         t(lang, TextKey::NoFolderSelected),
+                        folder_icon.as_ref(),
                         !self.stamper.busy,
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1532,7 +1556,7 @@ impl HerolapseApp {
                     section_title(ui, t(lang, TextKey::PositionLabel), Some(&pos_badge));
                     ui.label(
                         RichText::new(t(lang, TextKey::DragHint))
-                            .size(12.0)
+                            .size(13.0)
                             .color(TEXT_SECONDARY),
                     );
                 });
@@ -1542,11 +1566,16 @@ impl HerolapseApp {
                 card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if self.stamper.busy {
-                        if danger_button(ui, t(lang, TextKey::Cancel)) {
+                        if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon.as_ref()) {
                             self.stamper.cancel_flag.store(true, Ordering::Relaxed);
                             self.stamper.status_text = t(lang, TextKey::Cancelling).to_string();
                         }
-                    } else if primary_button(ui, t(lang, TextKey::StartWatermark), true) {
+                    } else if primary_button(
+                        ui,
+                        t(lang, TextKey::StartWatermark),
+                        play_icon.as_ref(),
+                        true,
+                    ) {
                         self.start_time_stamper();
                     }
 
@@ -1560,7 +1589,7 @@ impl HerolapseApp {
                     } else {
                         &self.stamper.status_text
                     };
-                    ui.label(RichText::new(status).size(11.5).color(TEXT_SECONDARY));
+                    ui.label(RichText::new(status).size(12.5).color(TEXT_SECONDARY));
                     if let Some(ref err) = self.stamper.error_text {
                         ui.colored_label(DANGER_PRIMARY, err);
                     }
@@ -1577,18 +1606,20 @@ impl HerolapseApp {
             .show(ctx, |ui| {
                 card_frame().show(ui, |ui| {
                     ui.centered_and_justified(|ui| {
-                        let max_w = (ui.available_width() - 24.0).clamp(160.0, 720.0);
-                        let max_h = (ui.available_height() - 24.0).clamp(120.0, 460.0);
+                        let avail = ui.available_size();
                         let preview_size = self
                             .stamper
                             .preview_texture
                             .as_ref()
                             .map(|tex| {
                                 let sz = tex.size_vec2();
-                                let scale = (max_w / sz.x.max(1.0)).min(max_h / sz.y.max(1.0));
-                                Vec2::new(sz.x * scale, sz.y * scale)
+                                fit_preview_size(sz.x, sz.y, avail.x, avail.y)
                             })
-                            .unwrap_or(Vec2::new(max_w.min(560.0), max_h.min(350.0)));
+                            .unwrap_or_else(|| fit_preview_size(16.0, 10.0, avail.x, avail.y));
+                        let preview_size = Vec2::new(
+                            preview_size.x.max(160.0),
+                            preview_size.y.max(100.0),
+                        );
 
                         let (rect, _resp) = ui.allocate_exact_size(preview_size, Sense::hover());
                         let painter = ui.painter_at(rect);
@@ -1606,12 +1637,12 @@ impl HerolapseApp {
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 t(lang, TextKey::PreviewUnavailable),
-                                egui::FontId::proportional(13.5),
+                                egui::FontId::proportional(16.0),
                                 TEXT_SECONDARY,
                             );
                         }
 
-                        let box_size = Vec2::new(112.0, 40.0);
+                        let box_size = Vec2::new(124.0, 44.0);
                         let box_x = rect.min.x
                             + (self.stamper.x_pct * (rect.width() - box_size.x)).max(0.0);
                         let box_y = rect.min.y
@@ -1647,7 +1678,7 @@ impl HerolapseApp {
                             box_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             "2025/06/15\n14:30:05",
-                            egui::FontId::monospace(12.0),
+                            egui::FontId::monospace(13.0),
                             Color32::from_rgb(255, 70, 70),
                         );
                     });
@@ -1657,13 +1688,17 @@ impl HerolapseApp {
 
     fn render_sequence_builder_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
+        let folder_icon = self.icons.get(ctx, IconKind::Folder, false);
+        let play_icon = self.icons.get(ctx, IconKind::Play, true);
+        let cancel_icon = self.icons.get(ctx, IconKind::Cancel, true);
+
         egui::CentralPanel::default()
             .frame(transparent_panel_frame().inner_margin(Margin::same(24.0)))
             .show(ctx, |ui| {
                 centered_studio_card(ui, |ui| {
                     ui.label(
                         RichText::new(t(lang, TextKey::SequenceBuilderTitle))
-                            .size(18.0)
+                            .size(20.0)
                             .strong(),
                     );
                     ui.add_space(8.0);
@@ -1673,6 +1708,7 @@ impl HerolapseApp {
                         t(lang, TextKey::SelectInputFolder),
                         self.sequence.input_dir.as_ref(),
                         t(lang, TextKey::NoFolderSelected),
+                        folder_icon.as_ref(),
                         !self.sequence.busy,
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1686,6 +1722,7 @@ impl HerolapseApp {
                             t(lang, TextKey::SelectOutputFolder),
                             self.sequence.output_dir.as_ref(),
                             t(lang, TextKey::NoFolderSelected),
+                            folder_icon.as_ref(),
                             !self.sequence.busy,
                         )
                     {
@@ -1713,13 +1750,10 @@ impl HerolapseApp {
                             "{}  ({preview_prefix}_000001.jpg)",
                             t(lang, TextKey::FilePrefixLabel)
                         ))
-                        .size(12.0)
+                        .size(13.0)
                         .color(TEXT_SECONDARY),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.sequence.prefix)
-                            .desired_width(f32::INFINITY),
-                    );
+                    styled_text_edit(ui, &mut self.sequence.prefix);
 
                     ui.add_space(8.0);
                     ui.add(
@@ -1732,18 +1766,23 @@ impl HerolapseApp {
                     } else {
                         &self.sequence.status_text
                     };
-                    ui.label(RichText::new(status).size(12.0).color(TEXT_SECONDARY));
+                    ui.label(RichText::new(status).size(13.0).color(TEXT_SECONDARY));
                     if let Some(ref err) = self.sequence.error_text {
                         ui.colored_label(DANGER_PRIMARY, err);
                     }
 
                     ui.add_space(6.0);
                     if self.sequence.busy {
-                        if danger_button(ui, t(lang, TextKey::Cancel)) {
+                        if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon.as_ref()) {
                             self.sequence.cancel_flag.store(true, Ordering::Relaxed);
                             self.sequence.status_text = t(lang, TextKey::Cancelling).to_string();
                         }
-                    } else if primary_button(ui, t(lang, TextKey::StartSequenceExport), true) {
+                    } else if primary_button(
+                        ui,
+                        t(lang, TextKey::StartSequenceExport),
+                        play_icon.as_ref(),
+                        true,
+                    ) {
                         self.start_sequence_builder();
                     }
                 });
@@ -1752,13 +1791,18 @@ impl HerolapseApp {
 
     fn render_quick_timelapse_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
+        let folder_icon = self.icons.get(ctx, IconKind::Folder, false);
+        let video_icon = self.icons.get(ctx, IconKind::Video, false);
+        let play_icon = self.icons.get(ctx, IconKind::Play, true);
+        let cancel_icon = self.icons.get(ctx, IconKind::Cancel, true);
+
         egui::CentralPanel::default()
             .frame(transparent_panel_frame().inner_margin(Margin::same(24.0)))
             .show(ctx, |ui| {
                 centered_studio_card(ui, |ui| {
                     ui.label(
                         RichText::new(t(lang, TextKey::QuickTimelapseTitle))
-                            .size(18.0)
+                            .size(20.0)
                             .strong(),
                     );
                     ui.add_space(8.0);
@@ -1768,6 +1812,7 @@ impl HerolapseApp {
                         t(lang, TextKey::SelectSource),
                         self.timelapse.source_dir.as_ref(),
                         t(lang, TextKey::NoFolderSelected),
+                        folder_icon.as_ref(),
                         !self.timelapse.busy,
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -1780,6 +1825,7 @@ impl HerolapseApp {
                         t(lang, TextKey::ChooseVideoOutput),
                         self.timelapse.output_file.as_ref(),
                         t(lang, TextKey::NoFileSelected),
+                        video_icon.as_ref(),
                         !self.timelapse.busy,
                     ) {
                         if let Some(file) = rfd::FileDialog::new()
@@ -1795,21 +1841,19 @@ impl HerolapseApp {
                     ui.columns(2, |cols| {
                         cols[0].label(
                             RichText::new(t(lang, TextKey::DurationSecsLabel))
-                                .size(12.0)
+                                .size(13.0)
                                 .color(TEXT_SECONDARY),
                         );
-                        cols[0].add(
-                            egui::TextEdit::singleline(&mut self.timelapse.duration_secs)
-                                .desired_width(f32::INFINITY),
-                        );
+                        styled_text_edit(&mut cols[0], &mut self.timelapse.duration_secs);
 
                         cols[1].label(
                             RichText::new(t(lang, TextKey::FpsLabel))
-                                .size(12.0)
+                                .size(13.0)
                                 .color(TEXT_SECONDARY),
                         );
                         egui::ComboBox::from_id_salt("fps_combo")
                             .width(cols[1].available_width())
+                            .height(140.0)
                             .selected_text(&self.timelapse.fps)
                             .show_ui(&mut cols[1], |ui| {
                                 for v in ["24", "25", "30", "60"] {
@@ -1837,18 +1881,23 @@ impl HerolapseApp {
                     } else {
                         &self.timelapse.status_text
                     };
-                    ui.label(RichText::new(status).size(12.0).color(TEXT_SECONDARY));
+                    ui.label(RichText::new(status).size(13.0).color(TEXT_SECONDARY));
                     if let Some(ref err) = self.timelapse.error_text {
                         ui.colored_label(DANGER_PRIMARY, err);
                     }
 
                     ui.add_space(6.0);
                     if self.timelapse.busy {
-                        if danger_button(ui, t(lang, TextKey::Cancel)) {
+                        if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon.as_ref()) {
                             self.timelapse.cancel_flag.store(true, Ordering::Relaxed);
                             self.timelapse.status_text = t(lang, TextKey::Cancelling).to_string();
                         }
-                    } else if primary_button(ui, t(lang, TextKey::GenerateTimelapse), true) {
+                    } else if primary_button(
+                        ui,
+                        t(lang, TextKey::GenerateTimelapse),
+                        play_icon.as_ref(),
+                        true,
+                    ) {
                         self.start_quick_timelapse();
                     }
                 });
@@ -1856,11 +1905,20 @@ impl HerolapseApp {
     }
 }
 
+fn styled_text_edit(ui: &mut egui::Ui, value: &mut String) {
+    ui.add_sized(
+        [ui.available_width(), 34.0],
+        egui::TextEdit::singleline(value)
+            .margin(Margin::symmetric(10.0, 8.0))
+            .vertical_align(Align::Center),
+    );
+}
+
 fn section_title(ui: &mut egui::Ui, title: &str, badge: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(title.to_uppercase())
-                .size(11.0)
+                .size(12.0)
                 .strong()
                 .color(TEXT_SECONDARY),
         );
@@ -1871,7 +1929,7 @@ fn section_title(ui: &mut egui::Ui, title: &str, badge: Option<&str>) {
                     .rounding(Rounding::same(99.0))
                     .inner_margin(Margin::symmetric(8.0, 2.0))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(b).size(11.0).strong().color(ACCENT_PRIMARY));
+                        ui.label(RichText::new(b).size(12.0).strong().color(ACCENT_PRIMARY));
                     });
             });
         }
@@ -1883,6 +1941,7 @@ fn folder_picker_button(
     label: &str,
     path: Option<&PathBuf>,
     placeholder: &str,
+    icon: Option<&TextureHandle>,
     enabled: bool,
 ) -> bool {
     let display_path = path
@@ -1895,17 +1954,28 @@ fn folder_picker_button(
             .fill(INPUT_BG)
             .stroke(Stroke::new(1.0_f32, INPUT_BORDER))
             .rounding(Rounding::same(CORNER_RADIUS))
-            .inner_margin(Margin::symmetric(10.0, 8.0))
+            .inner_margin(Margin::symmetric(11.0, 9.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(label).size(12.0).strong().color(TEXT_PRIMARY));
-                    ui.label(
-                        RichText::new(display_path)
-                            .size(11.0)
-                            .monospace()
-                            .color(TEXT_MUTED),
-                    );
+                ui.horizontal(|ui| {
+                    if let Some(tex) = icon {
+                        ui.image((tex.id(), Vec2::splat(18.0)));
+                        ui.add_space(4.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(label)
+                                .size(13.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(display_path)
+                                .size(12.0)
+                                .monospace()
+                                .color(TEXT_MUTED),
+                        );
+                    });
                 });
             })
             .response
@@ -1924,43 +1994,73 @@ fn folder_picker_button(
     clicked
 }
 
-fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
-            .fill(ACCENT_PRIMARY)
-            .stroke(Stroke::NONE)
-            .rounding(Rounding::same(CORNER_RADIUS))
-            .min_size(Vec2::new(ui.available_width(), 38.0)),
-    )
-    .clicked()
+fn primary_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<&TextureHandle>,
+    enabled: bool,
+) -> bool {
+    let text = RichText::new(label)
+        .size(14.5)
+        .strong()
+        .color(Color32::WHITE);
+    let btn = if let Some(tex) = icon {
+        egui::Button::image_and_text(ImageSource::from((tex.id(), Vec2::splat(16.0))), text)
+    } else {
+        egui::Button::new(text)
+    }
+    .fill(ACCENT_PRIMARY)
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(CORNER_RADIUS));
+
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.add_sized([ui.available_width(), 40.0], btn).clicked()
+    })
+    .inner
 }
 
-fn success_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
-            .fill(SUCCESS_PRIMARY)
-            .stroke(Stroke::NONE)
-            .rounding(Rounding::same(CORNER_RADIUS))
-            .min_size(Vec2::new(0.0, 34.0)),
-    )
-    .clicked()
+fn success_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<&TextureHandle>,
+    enabled: bool,
+) -> bool {
+    let text = RichText::new(label)
+        .size(14.0)
+        .strong()
+        .color(Color32::WHITE);
+    let btn = if let Some(tex) = icon {
+        egui::Button::image_and_text(ImageSource::from((tex.id(), Vec2::splat(15.0))), text)
+    } else {
+        egui::Button::new(text)
+    }
+    .fill(SUCCESS_PRIMARY)
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(CORNER_RADIUS))
+    .min_size(Vec2::new(0.0, 36.0));
+
+    ui.add_enabled(enabled, btn).clicked()
 }
 
-fn danger_button(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add(
-        egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
-            .fill(DANGER_PRIMARY)
-            .stroke(Stroke::NONE)
-            .rounding(Rounding::same(CORNER_RADIUS))
-            .min_size(Vec2::new(ui.available_width(), 38.0)),
-    )
-    .clicked()
+fn danger_button(ui: &mut egui::Ui, label: &str, icon: Option<&TextureHandle>) -> bool {
+    let text = RichText::new(label)
+        .size(14.5)
+        .strong()
+        .color(Color32::WHITE);
+    let btn = if let Some(tex) = icon {
+        egui::Button::image_and_text(ImageSource::from((tex.id(), Vec2::splat(16.0))), text)
+    } else {
+        egui::Button::new(text)
+    }
+    .fill(DANGER_PRIMARY)
+    .stroke(Stroke::NONE)
+    .rounding(Rounding::same(CORNER_RADIUS));
+
+    ui.add_sized([ui.available_width(), 40.0], btn).clicked()
 }
 
 fn centered_studio_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let card_w = ui.available_width().min(560.0);
+    let card_w = ui.available_width().min(580.0);
     let side_pad = ((ui.available_width() - card_w) * 0.5).max(0.0);
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(16.0);

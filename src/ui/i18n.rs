@@ -264,8 +264,8 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
         (Language::En, TextKey::SelectOutputFolder) => "Select Output Folder",
         (Language::It, TextKey::SelectOutputFolder) => "Seleziona Cartella Output",
 
-        (Language::En, TextKey::StartWatermark) => "START WATERMARK",
-        (Language::It, TextKey::StartWatermark) => "AVVIA WATERMARK",
+        (Language::En, TextKey::StartWatermark) => "Start Watermark",
+        (Language::It, TextKey::StartWatermark) => "Avvia Watermark",
 
         (Language::En, TextKey::DragHint) => "Drag the red timestamp box to place it",
         (Language::It, TextKey::DragHint) => "Trascina il riquadro rosso per posizionarlo",
@@ -285,8 +285,8 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
         (Language::En, TextKey::FilePrefixLabel) => "File Prefix:",
         (Language::It, TextKey::FilePrefixLabel) => "Prefisso File:",
 
-        (Language::En, TextKey::StartSequenceExport) => "START SEQUENCE EXPORT",
-        (Language::It, TextKey::StartSequenceExport) => "AVVIA ESPORTAZIONE PREMIERE",
+        (Language::En, TextKey::StartSequenceExport) => "Start Sequence Export",
+        (Language::It, TextKey::StartSequenceExport) => "Avvia Esportazione Premiere",
 
         (Language::En, TextKey::QuickTimelapseTitle) => "Video Configuration",
         (Language::It, TextKey::QuickTimelapseTitle) => "Configurazione Video",
