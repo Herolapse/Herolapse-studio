@@ -39,7 +39,13 @@ fn main() -> ExitCode {
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            let msg = format!("Failed to launch Herolapse Studio:\n\n{e}");
             eprintln!("error launching GUI: {e}");
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Herolapse Studio")
+                .set_description(&msg)
+                .show();
             ExitCode::FAILURE
         }
     }
