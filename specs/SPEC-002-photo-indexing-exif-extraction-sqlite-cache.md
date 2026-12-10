@@ -1,15 +1,19 @@
 ---
 id: SPEC-002
 title: "Photo Indexing, EXIF Extraction & SQLite Cache"
-status: approved
+status: completed
 depends_on:
   - SPEC-001
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/indexer_exif_ev.rs
+  - tests/indexer_scan_cache.rs
+  - tests/indexer_sharpness_thumb.rs
 ---
+
 
 
 # SPEC-002: Photo Indexing, EXIF Extraction & SQLite Cache
