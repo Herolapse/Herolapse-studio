@@ -273,8 +273,12 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
         (Language::En, TextKey::PositionLabel) => "Position:",
         (Language::It, TextKey::PositionLabel) => "Posizione:",
 
-        (Language::En, TextKey::PreviewUnavailable) => "Select an input folder with JPEGs to preview",
-        (Language::It, TextKey::PreviewUnavailable) => "Seleziona una cartella con JPEG per l'anteprima",
+        (Language::En, TextKey::PreviewUnavailable) => {
+            "Select an input folder with JPEGs to preview"
+        }
+        (Language::It, TextKey::PreviewUnavailable) => {
+            "Seleziona una cartella con JPEG per l'anteprima"
+        }
 
         (Language::En, TextKey::SequenceBuilderTitle) => "Rename sequences for Adobe Premiere",
         (Language::It, TextKey::SequenceBuilderTitle) => "Rinomina sequenze per Adobe Premiere",
@@ -306,14 +310,20 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
         (Language::En, TextKey::GenerateTimelapse) => "Generate Timelapse Video",
         (Language::It, TextKey::GenerateTimelapse) => "Genera Timelapse Video",
 
-        (Language::En, TextKey::ErrMissingFolders) => "Please select both input and output folders.",
+        (Language::En, TextKey::ErrMissingFolders) => {
+            "Please select both input and output folders."
+        }
         (Language::It, TextKey::ErrMissingFolders) => "Seleziona entrambe le cartelle.",
 
         (Language::En, TextKey::ErrMissingPrefix) => "Please enter a valid file prefix.",
         (Language::It, TextKey::ErrMissingPrefix) => "Inserisci un prefisso valido per i file.",
 
-        (Language::En, TextKey::ErrInvalidNumber) => "Invalid numeric input (Duration and FPS must be positive numbers).",
-        (Language::It, TextKey::ErrInvalidNumber) => "Dati non validi (Durata e FPS devono essere numeri positivi).",
+        (Language::En, TextKey::ErrInvalidNumber) => {
+            "Invalid numeric input (Duration and FPS must be positive numbers)."
+        }
+        (Language::It, TextKey::ErrInvalidNumber) => {
+            "Dati non validi (Durata e FPS devono essere numeri positivi)."
+        }
 
         (Language::En, TextKey::ErrNoSourceDir) => "Please select a source folder first.",
         (Language::It, TextKey::ErrNoSourceDir) => "Seleziona prima una cartella sorgente.",

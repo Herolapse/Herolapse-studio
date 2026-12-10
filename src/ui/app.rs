@@ -971,8 +971,7 @@ impl HerolapseApp {
         }
         if self.bg_texture.is_none() {
             if let Ok(bg) = generate_ambient_background(256, 144) {
-                self.bg_texture =
-                    Some(ctx.load_texture("ambient_bg", bg, TextureOptions::LINEAR));
+                self.bg_texture = Some(ctx.load_texture("ambient_bg", bg, TextureOptions::LINEAR));
             }
         }
         if self.logo_texture.is_none() {
@@ -1036,8 +1035,16 @@ impl HerolapseApp {
 
                 // Center: Borderless, container-less taller tab buttons centered across the header
                 let tabs = [
-                    (ActiveTab::HeroSelect, TextKey::TabHeroSelect, IconKind::Grid),
-                    (ActiveTab::TimeStamper, TextKey::TabTimeStamper, IconKind::Clock),
+                    (
+                        ActiveTab::HeroSelect,
+                        TextKey::TabHeroSelect,
+                        IconKind::Grid,
+                    ),
+                    (
+                        ActiveTab::TimeStamper,
+                        TextKey::TabTimeStamper,
+                        IconKind::Clock,
+                    ),
                     (
                         ActiveTab::SequenceBuilder,
                         TextKey::TabSequenceBuilder,
@@ -1239,10 +1246,11 @@ impl HerolapseApp {
                                 let lbl = t(lang, *key);
                                 let short: String = lbl.chars().take(1).collect();
                                 let btn = egui::Button::new(
-                                    RichText::new(short)
-                                        .size(12.5)
-                                        .strong()
-                                        .color(if on { Color32::WHITE } else { TEXT_SECONDARY }),
+                                    RichText::new(short).size(12.5).strong().color(if on {
+                                        Color32::WHITE
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }),
                                 )
                                 .fill(if on { ACCENT_PRIMARY } else { INPUT_BG })
                                 .stroke(Stroke::new(
@@ -1451,11 +1459,10 @@ impl HerolapseApp {
                             let spacing = 14.0_f32;
                             let scrollbar_gutter = 14.0_f32;
                             let usable_w = (gallery_w - scrollbar_gutter).max(240.0);
-                            let cols = ((usable_w / 320.0).floor() as usize)
-                                .clamp(HERO_GRID_COLS, 5);
-                            let card_w =
-                                ((usable_w - spacing * (cols as f32 - 1.0)) / cols as f32)
-                                    .max(160.0);
+                            let cols =
+                                ((usable_w / 320.0).floor() as usize).clamp(HERO_GRID_COLS, 5);
+                            let card_w = ((usable_w - spacing * (cols as f32 - 1.0)) / cols as f32)
+                                .max(160.0);
                             let img_w = (card_w - 16.0).max(120.0);
 
                             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1674,10 +1681,8 @@ impl HerolapseApp {
                                 fit_preview_size(sz.x, sz.y, avail.x, avail.y)
                             })
                             .unwrap_or_else(|| fit_preview_size(16.0, 10.0, avail.x, avail.y));
-                        let preview_size = Vec2::new(
-                            preview_size.x.max(160.0),
-                            preview_size.y.max(100.0),
-                        );
+                        let preview_size =
+                            Vec2::new(preview_size.x.max(160.0), preview_size.y.max(100.0));
 
                         let (rect, _resp) = ui.allocate_exact_size(preview_size, Sense::hover());
                         let painter = ui.painter_at(rect);
@@ -2025,12 +2030,7 @@ fn folder_picker_button(
                         ui.add_space(4.0);
                     }
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(label)
-                                .size(13.5)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
+                        ui.label(RichText::new(label).size(13.5).strong().color(TEXT_PRIMARY));
                         ui.label(
                             RichText::new(display_path)
                                 .size(12.0)

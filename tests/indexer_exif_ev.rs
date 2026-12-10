@@ -152,7 +152,11 @@ fn ac4_missing_exif_falls_back_to_mtime_and_invalid_ev_returns_none() {
         )
         .unwrap();
 
-    assert_eq!(date_taken.len(), 19, "expected YYYY-MM-DD HH:MM:SS, got {date_taken}");
+    assert_eq!(
+        date_taken.len(),
+        19,
+        "expected YYYY-MM-DD HH:MM:SS, got {date_taken}"
+    );
     assert_eq!(&date_taken[4..5], "-");
     assert_eq!(&date_taken[7..8], "-");
     assert_eq!(&date_taken[10..11], " ");

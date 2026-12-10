@@ -156,11 +156,7 @@ impl PhotoIndexer {
         Ok(())
     }
 
-    pub fn scan_directory<F>(
-        &self,
-        progress_cb: F,
-        cancel_flag: &AtomicBool,
-    ) -> Result<ScanReport>
+    pub fn scan_directory<F>(&self, progress_cb: F, cancel_flag: &AtomicBool) -> Result<ScanReport>
     where
         F: Fn(usize, usize) + Send + Sync,
     {
@@ -391,7 +387,11 @@ pub fn discover_supported_images(dir: &Path) -> Result<Vec<String>> {
 }
 
 pub fn compute_ev100(aperture: f64, shutter: f64, iso: i64) -> Option<f64> {
-    if !aperture.is_finite() || !shutter.is_finite() || aperture <= 0.0 || shutter <= 0.0 || iso <= 0
+    if !aperture.is_finite()
+        || !shutter.is_finite()
+        || aperture <= 0.0
+        || shutter <= 0.0
+        || iso <= 0
     {
         return None;
     }
@@ -520,10 +520,13 @@ fn compute_laplacian_variance_rgb(w: u32, h: u32, rgb: &[u8]) -> f64 {
         gray
     } else if let Ok(src) = FirImage::from_vec_u8(w, h, gray, PixelType::U8) {
         let mut dst = FirImage::new(dst_w, dst_h, PixelType::U8);
-        let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
-            fast_image_resize::FilterType::Box,
-        ));
-        let ok = TL_RESIZER.with(|cell| cell.borrow_mut().resize(&src, &mut dst, Some(&opts)).is_ok());
+        let opts = ResizeOptions::new()
+            .resize_alg(ResizeAlg::Convolution(fast_image_resize::FilterType::Box));
+        let ok = TL_RESIZER.with(|cell| {
+            cell.borrow_mut()
+                .resize(&src, &mut dst, Some(&opts))
+                .is_ok()
+        });
         if ok {
             dst.into_vec()
         } else {
@@ -551,10 +554,7 @@ fn compute_laplacian_variance_rgb(w: u32, h: u32, rgb: &[u8]) -> f64 {
 
     for y in 0..ih {
         for x in 0..iw {
-            let lap = get_px(x, y - 1)
-                + get_px(x, y + 1)
-                + get_px(x - 1, y)
-                + get_px(x + 1, y)
+            let lap = get_px(x, y - 1) + get_px(x, y + 1) + get_px(x - 1, y) + get_px(x + 1, y)
                 - 4.0 * get_px(x, y);
             sum += lap;
             sum_sq += lap * lap;
@@ -576,9 +576,8 @@ fn encode_thumbnail_jpeg_rgb(w: u32, h: u32, rgb: Vec<u8>) -> Result<Vec<u8>> {
         let src = FirImage::from_vec_u8(w, h, rgb, PixelType::U8x3)
             .map_err(|e| AppError::InvalidInput(format!("thumbnail src error: {e}")))?;
         let mut dst = FirImage::new(target_w, target_h, PixelType::U8x3);
-        let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
-            fast_image_resize::FilterType::Box,
-        ));
+        let opts = ResizeOptions::new()
+            .resize_alg(ResizeAlg::Convolution(fast_image_resize::FilterType::Box));
         TL_RESIZER
             .with(|cell| cell.borrow_mut().resize(&src, &mut dst, Some(&opts)))
             .map_err(|e| AppError::InvalidInput(format!("thumbnail resize error: {e}")))?;
@@ -588,7 +587,12 @@ fn encode_thumbnail_jpeg_rgb(w: u32, h: u32, rgb: Vec<u8>) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut out, THUMB_JPEG_QUALITY);
     encoder
-        .encode(&thumb_rgb, target_w, target_h, image::ExtendedColorType::Rgb8)
+        .encode(
+            &thumb_rgb,
+            target_w,
+            target_h,
+            image::ExtendedColorType::Rgb8,
+        )
         .map_err(|e| AppError::InvalidInput(format!("thumbnail encode error: {e}")))?;
     Ok(out)
 }

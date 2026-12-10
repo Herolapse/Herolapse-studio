@@ -85,10 +85,16 @@ fn encode_jpeg_with_exif(w: u32, h: u32, date_original: &str) -> Vec<u8> {
 fn ac1_dct_downscaled_jpeg_and_fallback_png() {
     let big_jpg = encode_jpeg(3200, 2400, [40, 90, 140]);
     let (w, h, rgb) = decode_downscaled_rgb(&big_jpg).expect("DCT scaled decode");
-    assert!(w <= 1600 && h <= 1200, "expected downscaled dims, got {w}x{h}");
+    assert!(
+        w <= 1600 && h <= 1200,
+        "expected downscaled dims, got {w}x{h}"
+    );
     assert_eq!(rgb.len(), (w * h * 3) as usize);
     let ratio = w as f64 / h as f64;
-    assert!((ratio - 4.0 / 3.0).abs() < 0.05, "aspect ratio drifted: {ratio}");
+    assert!(
+        (ratio - 4.0 / 3.0).abs() < 0.05,
+        "aspect ratio drifted: {ratio}"
+    );
 
     let small_jpg = encode_jpeg(120, 90, [10, 20, 30]);
     let (sw, sh, srgb) = decode_downscaled_rgb(&small_jpg).expect("small jpeg decode");
@@ -150,9 +156,21 @@ fn ac3_invalid_scan_options_rejected() {
     let cancel = AtomicBool::new(false);
 
     for bad in [
-        ScanOptions { io_workers: 0, io_queue_bound: 8, db_batch_size: 10 },
-        ScanOptions { io_workers: 2, io_queue_bound: 0, db_batch_size: 10 },
-        ScanOptions { io_workers: 2, io_queue_bound: 8, db_batch_size: 0 },
+        ScanOptions {
+            io_workers: 0,
+            io_queue_bound: 8,
+            db_batch_size: 10,
+        },
+        ScanOptions {
+            io_workers: 2,
+            io_queue_bound: 0,
+            db_batch_size: 10,
+        },
+        ScanOptions {
+            io_workers: 2,
+            io_queue_bound: 8,
+            db_batch_size: 0,
+        },
     ] {
         assert!(matches!(
             indexer.scan_directory_with_options(&bad, |_, _| {}, &cancel),

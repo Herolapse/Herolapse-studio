@@ -201,11 +201,9 @@ impl HeroSelectEngine {
 
         let mut results = Vec::new();
         for row in rows {
-            results.push(
-                row.map_err(|e| {
-                    AppError::InvalidInput(format!("SQLite query_page row error: {e}"))
-                })?,
-            );
+            results.push(row.map_err(|e| {
+                AppError::InvalidInput(format!("SQLite query_page row error: {e}"))
+            })?);
         }
         Ok(results)
     }

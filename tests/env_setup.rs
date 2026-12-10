@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use herolapse_studio::error::AppError;
 use herolapse_studio::app_info;
+use herolapse_studio::error::AppError;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -22,10 +22,7 @@ fn ac1_app_info_and_preserved_assets() {
         root.join("assets/herolapse.ico").is_file(),
         "assets/herolapse.ico must be preserved"
     );
-    assert!(
-        root.join("LICENSE").is_file(),
-        "LICENSE must be preserved"
-    );
+    assert!(root.join("LICENSE").is_file(), "LICENSE must be preserved");
 }
 
 // Covers: SPEC-001 AC-2
@@ -97,7 +94,10 @@ fn ac5_gitignore_contains_required_entries() {
     let contents = fs::read_to_string(&gitignore_path).expect(".gitignore must exist");
     let lines: Vec<&str> = contents.lines().map(str::trim).collect();
 
-    assert!(lines.contains(&"/target"), ".gitignore must contain /target");
+    assert!(
+        lines.contains(&"/target"),
+        ".gitignore must contain /target"
+    );
     assert!(
         lines.contains(&".sdd_test_checkpoint.json"),
         ".gitignore must contain .sdd_test_checkpoint.json"
@@ -129,11 +129,23 @@ fn ac7_github_ci_workflow_targets_linux_and_windows() {
     let ci_path = repo_root().join(".github/workflows/ci.yml");
     let contents = fs::read_to_string(&ci_path).expect(".github/workflows/ci.yml must exist");
 
-    assert!(contents.contains("ubuntu-latest"), "CI must target ubuntu-latest");
-    assert!(contents.contains("windows-latest"), "CI must target windows-latest");
+    assert!(
+        contents.contains("ubuntu-latest"),
+        "CI must target ubuntu-latest"
+    );
+    assert!(
+        contents.contains("windows-latest"),
+        "CI must target windows-latest"
+    );
     assert!(contents.contains("cargo test"), "CI must run cargo test");
-    assert!(contents.contains("cargo clippy"), "CI must run cargo clippy");
-    assert!(contents.contains("cargo fmt --check"), "CI must run cargo fmt --check");
+    assert!(
+        contents.contains("cargo clippy"),
+        "CI must run cargo clippy"
+    );
+    assert!(
+        contents.contains("cargo fmt --check"),
+        "CI must run cargo fmt --check"
+    );
     assert!(
         contents.contains("cargo build --release"),
         "CI must build release binaries"

@@ -194,7 +194,10 @@ fn ac3_in_place_rename_swaps_colliding_names_safely() {
     // No leftover TMP_RENAME_* files
     for entry in fs::read_dir(dir.path()).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().to_string();
-        assert!(!name.starts_with("TMP_RENAME_"), "leftover temp file: {name}");
+        assert!(
+            !name.starts_with("TMP_RENAME_"),
+            "leftover temp file: {name}"
+        );
     }
 }
 

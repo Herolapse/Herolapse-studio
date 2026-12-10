@@ -393,8 +393,7 @@ fn draw_ttf_lines(
     let line_gap = (line_height * 0.18).max(2.0);
 
     for (line_idx, line) in lines.iter().enumerate() {
-        let baseline_y =
-            origin_y as f32 + ascent + (line_idx as f32) * (line_height + line_gap);
+        let baseline_y = origin_y as f32 + ascent + (line_idx as f32) * (line_height + line_gap);
         let mut cursor_x = origin_x as f32;
         let mut prev = None;
 

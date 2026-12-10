@@ -48,10 +48,9 @@ pub fn transparent_panel_frame() -> Frame {
 pub fn apply_studio_theme(ctx: &egui::Context) {
     // Register Inter as primary proportional font
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        "inter".to_owned(),
-        FontData::from_static(INTER_FONT_BYTES),
-    );
+    fonts
+        .font_data
+        .insert("inter".to_owned(), FontData::from_static(INTER_FONT_BYTES));
     fonts
         .families
         .entry(FontFamily::Proportional)
