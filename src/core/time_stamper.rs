@@ -191,7 +191,14 @@ where
     }
     files.sort();
 
-    stamp_file_list(input_dir, &files, output_dir, config, progress_cb, cancel_flag)
+    stamp_file_list(
+        input_dir,
+        &files,
+        output_dir,
+        config,
+        progress_cb,
+        cancel_flag,
+    )
 }
 
 pub fn stamp_file_list<F>(

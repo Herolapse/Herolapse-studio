@@ -116,7 +116,14 @@ where
     entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
     let ordered_names: Vec<String> = entries.into_iter().map(|(name, _)| name).collect();
-    build_sequence_from_list(input_dir, &ordered_names, mode, prefix, progress_cb, cancel_flag)
+    build_sequence_from_list(
+        input_dir,
+        &ordered_names,
+        mode,
+        prefix,
+        progress_cb,
+        cancel_flag,
+    )
 }
 
 pub fn build_sequence_from_list<F>(
@@ -199,29 +206,32 @@ where
                 .map_err(|e| AppError::InvalidInput(format!("thread pool error: {e}")))?;
 
             pool.install(|| {
-                filenames.par_iter().enumerate().for_each(|(idx, filename)| {
-                    if cancel_flag.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if first_err.lock().unwrap().is_some() {
-                        return;
-                    }
-                    let src = input_dir.join(filename);
-                    let ext = lowercase_ext(&src);
-                    let target_name = format!("{prefix}_{:0padding$}.{ext}", idx + 1);
-                    let dst = output_dir.join(target_name);
-                    if let Err(e) = fs::copy(&src, &dst) {
-                        let mut guard = first_err.lock().unwrap();
-                        if guard.is_none() {
-                            *guard = Some(e);
+                filenames
+                    .par_iter()
+                    .enumerate()
+                    .for_each(|(idx, filename)| {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return;
                         }
-                        return;
-                    }
-                    let done = copied.fetch_add(1, Ordering::Relaxed) + 1;
-                    if done.is_multiple_of(10) || done == total {
-                        progress_cb(SequencePhase::Copying, done, total);
-                    }
-                });
+                        if first_err.lock().unwrap().is_some() {
+                            return;
+                        }
+                        let src = input_dir.join(filename);
+                        let ext = lowercase_ext(&src);
+                        let target_name = format!("{prefix}_{:0padding$}.{ext}", idx + 1);
+                        let dst = output_dir.join(target_name);
+                        if let Err(e) = fs::copy(&src, &dst) {
+                            let mut guard = first_err.lock().unwrap();
+                            if guard.is_none() {
+                                *guard = Some(e);
+                            }
+                            return;
+                        }
+                        let done = copied.fetch_add(1, Ordering::Relaxed) + 1;
+                        if done.is_multiple_of(10) || done == total {
+                            progress_cb(SequencePhase::Copying, done, total);
+                        }
+                    });
             });
 
             if let Some(err) = first_err.into_inner().unwrap() {

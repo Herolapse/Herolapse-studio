@@ -141,7 +141,9 @@ fn ac2_fast_nas_mode_reads_only_64kb_header_and_ignores_poisoned_tail() {
     )
     .unwrap();
 
-    let indexer = PhotoIndexer::new(dir.path()).unwrap().with_fast_nas_mode(true);
+    let indexer = PhotoIndexer::new(dir.path())
+        .unwrap()
+        .with_fast_nas_mode(true);
     assert!(indexer.fast_nas_mode());
 
     let cancel = AtomicBool::new(false);
@@ -174,7 +176,9 @@ fn ac3_fast_nas_mode_falls_back_gracefully_for_non_thumb_jpeg_and_png() {
         .save(dir.path().join("pic.png"))
         .unwrap();
 
-    let indexer = PhotoIndexer::new(dir.path()).unwrap().with_fast_nas_mode(true);
+    let indexer = PhotoIndexer::new(dir.path())
+        .unwrap()
+        .with_fast_nas_mode(true);
     let cancel = AtomicBool::new(false);
     let report = indexer.scan_directory(|_, _| {}, &cancel).unwrap();
     assert_eq!(report.newly_indexed, 2);

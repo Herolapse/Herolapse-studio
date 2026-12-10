@@ -154,9 +154,15 @@ fn ac2_build_sequence_from_list_preserves_given_order() {
     assert!(!out_dir.path().join("sel_4.jpg").exists());
 
     // Verify exact order: red (c.jpg), green (a.jpg), blue (e.jpg)
-    let p1 = image::open(out_dir.path().join("sel_1.jpg")).unwrap().to_rgb8();
-    let p2 = image::open(out_dir.path().join("sel_2.jpg")).unwrap().to_rgb8();
-    let p3 = image::open(out_dir.path().join("sel_3.jpg")).unwrap().to_rgb8();
+    let p1 = image::open(out_dir.path().join("sel_1.jpg"))
+        .unwrap()
+        .to_rgb8();
+    let p2 = image::open(out_dir.path().join("sel_2.jpg"))
+        .unwrap()
+        .to_rgb8();
+    let p3 = image::open(out_dir.path().join("sel_3.jpg"))
+        .unwrap()
+        .to_rgb8();
     assert!(p1.get_pixel(80, 60)[0] > 180);
     assert!(p2.get_pixel(80, 60)[1] > 180);
     assert!(p3.get_pixel(80, 60)[2] > 180);

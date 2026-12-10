@@ -639,19 +639,19 @@ impl HerolapseApp {
             Ok(engine) => {
                 self.hero.excluded_count = engine.excluded_count().unwrap_or(0);
                 match engine.count_filtered(&criteria) {
-                Ok(total) => {
-                    self.hero.total_filtered = total;
-                    let offset = self.hero.current_page * self.hero.page_size;
-                    match engine.query_page(&criteria, self.hero.page_size, offset) {
-                        Ok(photos) => {
-                            self.hero.page_photos = photos;
-                            self.hero.page_textures.clear();
-                            self.hero.textures_dirty = true;
-                            self.hero.error_text = None;
+                    Ok(total) => {
+                        self.hero.total_filtered = total;
+                        let offset = self.hero.current_page * self.hero.page_size;
+                        match engine.query_page(&criteria, self.hero.page_size, offset) {
+                            Ok(photos) => {
+                                self.hero.page_photos = photos;
+                                self.hero.page_textures.clear();
+                                self.hero.textures_dirty = true;
+                                self.hero.error_text = None;
+                            }
+                            Err(e) => self.hero.error_text = Some(e.to_string()),
                         }
-                        Err(e) => self.hero.error_text = Some(e.to_string()),
                     }
-                }
                     Err(e) => self.hero.error_text = Some(e.to_string()),
                 }
             }
@@ -1877,23 +1877,16 @@ impl HerolapseApp {
                                         .strong()
                                         .color(Color32::WHITE),
                                     |ui| {
-                                        if ui
-                                            .button(t(lang, TextKey::TabTimeStamper))
-                                            .clicked()
-                                        {
+                                        if ui.button(t(lang, TextKey::TabTimeStamper)).clicked() {
                                             self.send_hero_to_time_stamper();
                                             ui.close_menu();
                                         }
-                                        if ui
-                                            .button(t(lang, TextKey::TabSequenceBuilder))
-                                            .clicked()
+                                        if ui.button(t(lang, TextKey::TabSequenceBuilder)).clicked()
                                         {
                                             self.send_hero_to_sequence_builder();
                                             ui.close_menu();
                                         }
-                                        if ui
-                                            .button(t(lang, TextKey::TabQuickTimelapse))
-                                            .clicked()
+                                        if ui.button(t(lang, TextKey::TabQuickTimelapse)).clicked()
                                         {
                                             self.send_hero_to_quick_timelapse();
                                             ui.close_menu();
@@ -2984,10 +2977,7 @@ fn filtered_selection_banner(ui: &mut egui::Ui, lang: Language, count: usize) ->
                     .color(TEXT_PRIMARY),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button(t(lang, TextKey::ClearSelection))
-                        .clicked()
-                    {
+                    if ui.small_button(t(lang, TextKey::ClearSelection)).clicked() {
                         cleared = true;
                     }
                 });

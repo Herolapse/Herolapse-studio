@@ -7,6 +7,7 @@ fn main() {
         res.set_icon("assets/herolapse.ico");
         res.set("ProductName", "Herolapse Studio");
         res.set("FileDescription", "Herolapse Studio");
-        res.compile().expect("failed to compile Windows icon resource");
+        res.compile()
+            .expect("failed to compile Windows icon resource");
     }
 }
