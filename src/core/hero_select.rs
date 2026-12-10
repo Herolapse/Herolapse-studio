@@ -41,6 +41,18 @@ pub struct FilteredPhoto {
     pub thumbnail: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhotoMetadata {
+    pub filename: String,
+    pub date_taken: String,
+    pub iso: Option<i64>,
+    pub aperture: Option<f64>,
+    pub shutter: Option<f64>,
+    pub ev100: Option<f64>,
+    pub sharpness_score: f64,
+    pub excluded: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyReport {
     pub total: usize,
@@ -64,10 +76,141 @@ impl HeroSelectEngine {
             )));
         }
         let db_path = source_dir.join(CACHE_DB_NAME);
-        Ok(Self {
+        let engine = Self {
             source_dir,
             db_path,
-        })
+        };
+        engine.ensure_excluded_column()?;
+        Ok(engine)
+    }
+
+    fn ensure_excluded_column(&self) -> Result<()> {
+        if !self.db_path.is_file() {
+            return Ok(());
+        }
+        let conn = open_cache_connection(&self.db_path)?;
+        let table_exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='photos'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(());
+        }
+        let mut has_excluded = false;
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(photos)")
+                .map_err(|e| AppError::InvalidInput(format!("SQLite pragma error: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| AppError::InvalidInput(format!("SQLite pragma map error: {e}")))?;
+            for col in rows.flatten() {
+                if col == "excluded" {
+                    has_excluded = true;
+                    break;
+                }
+            }
+        }
+        if !has_excluded {
+            conn.execute(
+                "ALTER TABLE photos ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| AppError::InvalidInput(format!("SQLite migration error: {e}")))?;
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_excluded ON photos(excluded)",
+            [],
+        );
+        Ok(())
+    }
+
+    pub fn set_photo_excluded(&self, filename: &str, excluded: bool) -> Result<bool> {
+        let conn = open_cache_connection(&self.db_path)?;
+        let val: i64 = if excluded { 1 } else { 0 };
+        let updated = conn
+            .execute(
+                "UPDATE photos SET excluded = ?1 WHERE filename = ?2",
+                params![val, filename],
+            )
+            .map_err(|e| AppError::InvalidInput(format!("SQLite exclude error: {e}")))?;
+        Ok(updated > 0)
+    }
+
+    pub fn is_photo_excluded(&self, filename: &str) -> Result<bool> {
+        let conn = open_cache_connection(&self.db_path)?;
+        let mut stmt = conn
+            .prepare("SELECT COALESCE(excluded, 0) FROM photos WHERE filename = ?1")
+            .map_err(|e| AppError::InvalidInput(format!("SQLite is_excluded error: {e}")))?;
+        let mut rows = stmt
+            .query(params![filename])
+            .map_err(|e| AppError::InvalidInput(format!("SQLite is_excluded query error: {e}")))?;
+        if let Some(row) = rows
+            .next()
+            .map_err(|e| AppError::InvalidInput(format!("SQLite row error: {e}")))?
+        {
+            let v: i64 = row.get(0).unwrap_or(0);
+            Ok(v != 0)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn excluded_count(&self) -> Result<usize> {
+        let conn = open_cache_connection(&self.db_path)?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE COALESCE(excluded, 0) != 0",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| AppError::InvalidInput(format!("SQLite excluded_count error: {e}")))?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn reset_all_exclusions(&self) -> Result<usize> {
+        let conn = open_cache_connection(&self.db_path)?;
+        let updated = conn
+            .execute(
+                "UPDATE photos SET excluded = 0 WHERE COALESCE(excluded, 0) != 0",
+                [],
+            )
+            .map_err(|e| AppError::InvalidInput(format!("SQLite reset_exclusions error: {e}")))?;
+        Ok(updated)
+    }
+
+    pub fn get_photo_metadata(&self, filename: &str) -> Result<Option<PhotoMetadata>> {
+        let conn = open_cache_connection(&self.db_path)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT filename, date_taken, iso, aperture, shutter, ev100, sharpness_score, COALESCE(excluded, 0)
+                 FROM photos WHERE filename = ?1",
+            )
+            .map_err(|e| AppError::InvalidInput(format!("SQLite metadata prepare error: {e}")))?;
+        let mut rows = stmt
+            .query(params![filename])
+            .map_err(|e| AppError::InvalidInput(format!("SQLite metadata query error: {e}")))?;
+        if let Some(r) = rows
+            .next()
+            .map_err(|e| AppError::InvalidInput(format!("SQLite metadata row error: {e}")))?
+        {
+            let excl: i64 = r.get(7).unwrap_or(0);
+            Ok(Some(PhotoMetadata {
+                filename: r.get(0).unwrap_or_default(),
+                date_taken: r.get(1).unwrap_or_default(),
+                iso: r.get(2).ok(),
+                aperture: r.get(3).ok(),
+                shutter: r.get(4).ok(),
+                ev100: r.get(5).ok(),
+                sharpness_score: r.get(6).unwrap_or(0.0),
+                excluded: excl != 0,
+            }))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn dataset_stats(&self) -> Result<DatasetStats> {
@@ -392,7 +535,8 @@ fn build_filter_where(criteria: &FilterCriteria) -> (String, Vec<Value>) {
     }
 
     let mut clause = format!(
-        "date_taken >= ? AND date_taken <= ? \
+        "COALESCE(excluded, 0) = 0 \
+         AND date_taken >= ? AND date_taken <= ? \
          AND ev100 BETWEEN ? AND ? \
          AND substr(date_taken, 12, 8) BETWEEN ? AND ? \
          AND CAST(strftime('%w', date_taken) AS INTEGER) IN ({})",

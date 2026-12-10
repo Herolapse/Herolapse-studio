@@ -49,6 +49,11 @@ pub enum TextKey {
     NextPage,
     PageLabel,
     ShowingCount,
+    ExcludeFrame,
+    RestoreFrame,
+    ResetExclusions,
+    ExcludedLabel,
+    Close,
     TimeStamperTitle,
     SelectInputFolder,
     SelectOutputFolder,
@@ -115,6 +120,11 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::NextPage,
     TextKey::PageLabel,
     TextKey::ShowingCount,
+    TextKey::ExcludeFrame,
+    TextKey::RestoreFrame,
+    TextKey::ResetExclusions,
+    TextKey::ExcludedLabel,
+    TextKey::Close,
     TextKey::TimeStamperTitle,
     TextKey::SelectInputFolder,
     TextKey::SelectOutputFolder,
@@ -259,6 +269,21 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
 
         (Language::En, TextKey::ShowingCount) => "Filtered photos:",
         (Language::It, TextKey::ShowingCount) => "Foto filtrate:",
+
+        (Language::En, TextKey::ExcludeFrame) => "Exclude Frame",
+        (Language::It, TextKey::ExcludeFrame) => "Escludi Foto",
+
+        (Language::En, TextKey::RestoreFrame) => "Restore Frame",
+        (Language::It, TextKey::RestoreFrame) => "Ripristina Foto",
+
+        (Language::En, TextKey::ResetExclusions) => "Reset Exclusions",
+        (Language::It, TextKey::ResetExclusions) => "Ripristina Escluse",
+
+        (Language::En, TextKey::ExcludedLabel) => "excluded",
+        (Language::It, TextKey::ExcludedLabel) => "escluse",
+
+        (Language::En, TextKey::Close) => "Close",
+        (Language::It, TextKey::Close) => "Chiudi",
 
         (Language::En, TextKey::TimeStamperTitle) => "Burn EXIF timestamps onto photos",
         (Language::It, TextKey::TimeStamperTitle) => "Aggiungi timestamp EXIF sulle foto",

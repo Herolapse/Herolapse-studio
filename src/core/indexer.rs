@@ -174,12 +174,14 @@ impl PhotoIndexer {
                 shutter REAL,
                 ev100 REAL,
                 sharpness_score REAL,
-                thumbnail BLOB
+                thumbnail BLOB,
+                excluded INTEGER NOT NULL DEFAULT 0
             );",
         )
         .map_err(|e| AppError::InvalidInput(format!("SQLite schema error: {e}")))?;
 
         let mut has_thumbnail = false;
+        let mut has_excluded = false;
         {
             let mut stmt = conn
                 .prepare("PRAGMA table_info(photos)")
@@ -190,7 +192,8 @@ impl PhotoIndexer {
             for col in rows.flatten() {
                 if col == "thumbnail" {
                     has_thumbnail = true;
-                    break;
+                } else if col == "excluded" {
+                    has_excluded = true;
                 }
             }
         }
@@ -198,11 +201,19 @@ impl PhotoIndexer {
             conn.execute("ALTER TABLE photos ADD COLUMN thumbnail BLOB", [])
                 .map_err(|e| AppError::InvalidInput(format!("SQLite migration error: {e}")))?;
         }
+        if !has_excluded {
+            conn.execute(
+                "ALTER TABLE photos ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| AppError::InvalidInput(format!("SQLite excluded migration error: {e}")))?;
+        }
 
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_date ON photos(date_taken);
              CREATE INDEX IF NOT EXISTS idx_ev ON photos(ev100);
-             CREATE INDEX IF NOT EXISTS idx_sharpness ON photos(sharpness_score);",
+             CREATE INDEX IF NOT EXISTS idx_sharpness ON photos(sharpness_score);
+             CREATE INDEX IF NOT EXISTS idx_excluded ON photos(excluded);",
         )
         .map_err(|e| AppError::InvalidInput(format!("SQLite index error: {e}")))?;
 

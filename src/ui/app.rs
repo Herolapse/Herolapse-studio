@@ -11,7 +11,7 @@ use egui::{
 };
 
 use crate::core::hero_select::{
-    CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine,
+    CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine, PhotoMetadata,
 };
 use crate::core::indexer::{format_scan_throughput, PhotoIndexer, ScanReport};
 use crate::core::quick_timelapse::{render_timelapse, TimelapseConfig, TimelapseReport};
@@ -158,6 +158,11 @@ struct HeroSelectTabState {
     page_photos: Vec<FilteredPhoto>,
     page_textures: Vec<Option<TextureHandle>>,
     textures_dirty: bool,
+    excluded_count: usize,
+    lightbox_index: Option<usize>,
+    lightbox_texture: Option<TextureHandle>,
+    lightbox_meta: Option<PhotoMetadata>,
+    lightbox_dirty: bool,
     progress: f32,
     status_text: String,
     scan_started_at: Option<Instant>,
@@ -192,6 +197,11 @@ impl Default for HeroSelectTabState {
             page_photos: Vec::new(),
             page_textures: Vec::new(),
             textures_dirty: false,
+            excluded_count: 0,
+            lightbox_index: None,
+            lightbox_texture: None,
+            lightbox_meta: None,
+            lightbox_dirty: false,
             progress: 0.0,
             status_text: String::new(),
             scan_started_at: None,
@@ -367,6 +377,76 @@ impl HerolapseApp {
         self.hero.current_page
     }
 
+    pub fn open_lightbox_at(&mut self, index: usize) {
+        if index < self.hero.page_photos.len() {
+            self.hero.lightbox_index = Some(index);
+            self.hero.lightbox_dirty = true;
+            self.hero.lightbox_meta = self.load_lightbox_metadata(index);
+        }
+    }
+
+    pub fn close_lightbox(&mut self) {
+        self.hero.lightbox_index = None;
+        self.hero.lightbox_texture = None;
+        self.hero.lightbox_meta = None;
+        self.hero.lightbox_dirty = false;
+    }
+
+    pub fn lightbox_next(&mut self) {
+        if let Some(idx) = self.hero.lightbox_index {
+            if idx + 1 < self.hero.page_photos.len() {
+                self.open_lightbox_at(idx + 1);
+            }
+        }
+    }
+
+    pub fn lightbox_prev(&mut self) {
+        if let Some(idx) = self.hero.lightbox_index {
+            if idx > 0 {
+                self.open_lightbox_at(idx - 1);
+            }
+        }
+    }
+
+    pub fn lightbox_active_filename(&self) -> Option<&str> {
+        let idx = self.hero.lightbox_index?;
+        self.hero.page_photos.get(idx).map(|p| p.filename.as_str())
+    }
+
+    pub fn toggle_lightbox_exclude(&mut self) {
+        let Some(idx) = self.hero.lightbox_index else {
+            return;
+        };
+        let Some(filename) = self.hero.page_photos.get(idx).map(|p| p.filename.clone()) else {
+            return;
+        };
+        let Some(ref source_dir) = self.hero.source_dir else {
+            return;
+        };
+        if let Ok(engine) = HeroSelectEngine::new(source_dir) {
+            let currently = engine.is_photo_excluded(&filename).unwrap_or(false);
+            if engine.set_photo_excluded(&filename, !currently).is_ok() {
+                self.hero.excluded_count = engine.excluded_count().unwrap_or(0);
+                self.load_hero_page();
+                if self.hero.page_photos.is_empty() {
+                    self.close_lightbox();
+                } else {
+                    let next_idx = idx.min(self.hero.page_photos.len() - 1);
+                    self.open_lightbox_at(next_idx);
+                }
+            }
+        }
+    }
+
+    fn load_lightbox_metadata(&self, index: usize) -> Option<PhotoMetadata> {
+        let source_dir = self.hero.source_dir.as_ref()?;
+        let filename = &self.hero.page_photos.get(index)?.filename;
+        HeroSelectEngine::new(source_dir)
+            .ok()?
+            .get_photo_metadata(filename)
+            .ok()?
+    }
+
     pub fn set_quick_timelapse_duration(&mut self, s: &str) {
         self.timelapse.duration_secs = s.to_string();
     }
@@ -488,7 +568,9 @@ impl HerolapseApp {
             }
         };
         match HeroSelectEngine::new(source_dir) {
-            Ok(engine) => match engine.count_filtered(&criteria) {
+            Ok(engine) => {
+                self.hero.excluded_count = engine.excluded_count().unwrap_or(0);
+                match engine.count_filtered(&criteria) {
                 Ok(total) => {
                     self.hero.total_filtered = total;
                     let offset = self.hero.current_page * self.hero.page_size;
@@ -502,8 +584,9 @@ impl HerolapseApp {
                         Err(e) => self.hero.error_text = Some(e.to_string()),
                     }
                 }
-                Err(e) => self.hero.error_text = Some(e.to_string()),
-            },
+                    Err(e) => self.hero.error_text = Some(e.to_string()),
+                }
+            }
             Err(e) => self.hero.error_text = Some(e.to_string()),
         }
     }
@@ -1426,6 +1509,28 @@ impl HerolapseApp {
                             .color(TEXT_SECONDARY),
                         );
 
+                        if self.hero.excluded_count > 0 {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "({} {})",
+                                    self.hero.excluded_count,
+                                    t(lang, TextKey::ExcludedLabel)
+                                ))
+                                .size(13.0)
+                                .color(DANGER_PRIMARY),
+                            );
+                            if ui.button(t(lang, TextKey::ResetExclusions)).clicked() {
+                                if let Some(ref dir) = self.hero.source_dir {
+                                    if let Ok(engine) = HeroSelectEngine::new(dir) {
+                                        let _ = engine.reset_all_exclusions();
+                                        self.hero.excluded_count = 0;
+                                        self.load_hero_page();
+                                    }
+                                }
+                            }
+                        }
+
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let can_copy = !self.hero.busy
                                 && self.hero.total_filtered > 0
@@ -1481,13 +1586,14 @@ impl HerolapseApp {
                                 .max(160.0);
                             let img_w = (card_w - 16.0).max(120.0);
 
+                            let mut clicked_photo: Option<usize> = None;
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 egui::Grid::new("hero_thumb_grid")
                                     .spacing([spacing, spacing])
                                     .show(ui, |ui| {
                                         for (idx, photo) in self.hero.page_photos.iter().enumerate()
                                         {
-                                            Frame::none()
+                                            let card_resp = Frame::none()
                                                 .fill(CARD_BG)
                                                 .stroke(Stroke::new(1.0_f32, CARD_BORDER))
                                                 .rounding(Rounding::same(CORNER_RADIUS))
@@ -1501,10 +1607,16 @@ impl HerolapseApp {
                                                             let sz = tex.size_vec2();
                                                             let aspect = sz.y / sz.x.max(1.0);
                                                             let img_h = (img_w * aspect).max(90.0);
-                                                            ui.image((
-                                                                tex.id(),
-                                                                Vec2::new(img_w, img_h),
-                                                            ));
+                                                            let img_resp = ui.add(
+                                                                egui::Image::new((
+                                                                    tex.id(),
+                                                                    Vec2::new(img_w, img_h),
+                                                                ))
+                                                                .sense(Sense::click()),
+                                                            );
+                                                            if img_resp.clicked() {
+                                                                clicked_photo = Some(idx);
+                                                            }
                                                         }
                                                         ui.add_space(4.0);
                                                         ui.label(
@@ -1518,13 +1630,21 @@ impl HerolapseApp {
                                                                 .color(TEXT_SECONDARY),
                                                         );
                                                     });
-                                                });
+                                                })
+                                                .response
+                                                .interact(Sense::click());
+                                            if card_resp.clicked() {
+                                                clicked_photo = Some(idx);
+                                            }
                                             if (idx + 1).is_multiple_of(cols) {
                                                 ui.end_row();
                                             }
                                         }
                                     });
                             });
+                            if let Some(idx) = clicked_photo {
+                                self.open_lightbox_at(idx);
+                            }
                         },
                     );
                 }
@@ -1565,6 +1685,198 @@ impl HerolapseApp {
                         self.hero.current_page += 1;
                         self.load_hero_page();
                     }
+                });
+            });
+
+        self.render_lightbox_modal(ctx);
+    }
+
+    fn render_lightbox_modal(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self.hero.lightbox_index else {
+            return;
+        };
+        if idx >= self.hero.page_photos.len() {
+            self.close_lightbox();
+            return;
+        }
+
+        // Load single high-res preview texture on demand
+        if self.hero.lightbox_dirty {
+            self.hero.lightbox_texture = None;
+            if let Some(ref dir) = self.hero.source_dir {
+                let path = dir.join(&self.hero.page_photos[idx].filename);
+                if let Ok(img) = image::open(&path) {
+                    let resized = img.thumbnail(1600, 1080).to_rgba8();
+                    let size = [resized.width() as usize, resized.height() as usize];
+                    let color_img = ColorImage::from_rgba_unmultiplied(size, &resized);
+                    self.hero.lightbox_texture = Some(ctx.load_texture(
+                        "lightbox_preview",
+                        color_img,
+                        TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            self.hero.lightbox_dirty = false;
+        }
+
+        // Keyboard shortcuts
+        let (key_esc, key_left, key_right, key_excl) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::X),
+            )
+        });
+        if key_esc {
+            self.close_lightbox();
+            return;
+        }
+        if key_left {
+            self.lightbox_prev();
+            return;
+        }
+        if key_right {
+            self.lightbox_next();
+            return;
+        }
+        if key_excl {
+            self.toggle_lightbox_exclude();
+            return;
+        }
+
+        let lang = self.language;
+        let screen = ctx.screen_rect();
+
+        // Dark backdrop
+        egui::Area::new(egui::Id::new("lightbox_backdrop"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(
+                    screen,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(8, 10, 14, 215),
+                );
+                let modal_size = Vec2::new(
+                    (screen.width() * 0.88).max(320.0),
+                    (screen.height() * 0.88).max(260.0),
+                );
+                let modal_rect = Rect::from_center_size(screen.center(), modal_size);
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
+                    card_frame().show(ui, |ui| {
+                        ui.set_min_size(modal_size - Vec2::splat(28.0));
+
+                        // Top action bar
+                        ui.horizontal(|ui| {
+                            if let Some(ref meta) = self.hero.lightbox_meta {
+                                ui.label(
+                                    RichText::new(&meta.filename)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    RichText::new(&meta.date_taken)
+                                        .size(13.5)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button(t(lang, TextKey::Close)).clicked() {
+                                    self.close_lightbox();
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(t(lang, TextKey::ExcludeFrame))
+                                                .color(Color32::WHITE)
+                                                .strong(),
+                                        )
+                                        .fill(DANGER_PRIMARY)
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(CORNER_RADIUS)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.toggle_lightbox_exclude();
+                                }
+                            });
+                        });
+
+                        ui.add_space(8.0);
+
+                        // Preview image area
+                        let img_area_h = (ui.available_height() - 48.0).max(120.0);
+                        let img_area_w = ui.available_width();
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(img_area_w, img_area_h),
+                            Layout::centered_and_justified(egui::Direction::TopDown),
+                            |ui| {
+                                if let Some(ref tex) = self.hero.lightbox_texture {
+                                    let sz = tex.size_vec2();
+                                    let fitted =
+                                        fit_preview_size(sz.x, sz.y, img_area_w, img_area_h);
+                                    ui.image((tex.id(), fitted));
+                                }
+                            },
+                        );
+
+                        ui.add_space(6.0);
+
+                        // Bottom EXIF HUD + Prev/Next navigation
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(idx > 0, egui::Button::new(t(lang, TextKey::PrevPage)))
+                                .clicked()
+                            {
+                                self.lightbox_prev();
+                            }
+                            if ui
+                                .add_enabled(
+                                    idx + 1 < self.hero.page_photos.len(),
+                                    egui::Button::new(t(lang, TextKey::NextPage)),
+                                )
+                                .clicked()
+                            {
+                                self.lightbox_next();
+                            }
+
+                            if let Some(ref meta) = self.hero.lightbox_meta {
+                                ui.add_space(12.0);
+                                let iso_s = meta
+                                    .iso
+                                    .map(|v| format!("ISO {v}"))
+                                    .unwrap_or_else(|| "ISO --".into());
+                                let ap_s = meta
+                                    .aperture
+                                    .map(|v| format!("f/{v:.1}"))
+                                    .unwrap_or_else(|| "f/--".into());
+                                let sh_s = meta
+                                    .shutter
+                                    .map(|v| {
+                                        if v > 0.0 && v < 1.0 {
+                                            format!("1/{:.0}s", 1.0 / v)
+                                        } else {
+                                            format!("{v:.2}s")
+                                        }
+                                    })
+                                    .unwrap_or_else(|| "--s".into());
+                                let ev_s = meta
+                                    .ev100
+                                    .map(|v| format!("EV {v:.2}"))
+                                    .unwrap_or_else(|| "EV --".into());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{iso_s}  ·  {ap_s}  ·  {sh_s}  ·  {ev_s}  ·  Sharpness {:.1}",
+                                        meta.sharpness_score
+                                    ))
+                                    .size(13.0)
+                                    .color(TEXT_SECONDARY),
+                                );
+                            }
+                        });
+                    });
                 });
             });
     }

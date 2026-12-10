@@ -1,16 +1,18 @@
 ---
 id: SPEC-011
 title: "Lightbox Inspector & Manual Frame Exclusion"
-status: approved
+status: completed
 depends_on:
   - SPEC-003
   - SPEC-008
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/hero_select_lightbox_exclude.rs
 ---
+
 
 
 # SPEC-011: Lightbox Inspector & Manual Frame Exclusion
