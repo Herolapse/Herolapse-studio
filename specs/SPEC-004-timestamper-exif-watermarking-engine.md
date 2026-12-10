@@ -1,15 +1,17 @@
 ---
 id: SPEC-004
 title: "TimeStamper EXIF Watermarking Engine"
-status: approved
+status: completed
 depends_on:
   - SPEC-001
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/time_stamper.rs
 ---
+
 
 
 # SPEC-004: TimeStamper EXIF Watermarking Engine
