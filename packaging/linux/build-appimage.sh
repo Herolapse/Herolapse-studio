@@ -19,22 +19,31 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 APPDIR="$(mktemp -d)"
 trap 'rm -rf "$APPDIR"' EXIT
+chmod 0755 "$APPDIR"
 
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+mkdir -p "$APPDIR/usr/bin" \
+         "$APPDIR/usr/share/applications" \
+         "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+         "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
 cp "$BINARY_PATH" "$APPDIR/usr/bin/herolapse-studio"
-chmod +x "$APPDIR/usr/bin/herolapse-studio"
+chmod 0755 "$APPDIR/usr/bin/herolapse-studio"
 
 if [[ -n "$FFMPEG_BIN" && -f "$FFMPEG_BIN" ]]; then
     cp "$FFMPEG_BIN" "$APPDIR/usr/bin/ffmpeg"
-    chmod +x "$APPDIR/usr/bin/ffmpeg"
+    chmod 0755 "$APPDIR/usr/bin/ffmpeg"
 fi
 
 cp "$SCRIPT_DIR/herolapse-studio.desktop" "$APPDIR/herolapse-studio.desktop"
 cp "$SCRIPT_DIR/herolapse-studio.desktop" "$APPDIR/usr/share/applications/herolapse-studio.desktop"
 
+if [[ -f "$REPO_ROOT/assets/herolapse.ico" ]] && command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -loglevel error -y -i "$REPO_ROOT/assets/herolapse.ico" -frames:v 1 -update 1 "$APPDIR/herolapse-studio.png"
+    cp "$APPDIR/herolapse-studio.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/herolapse-studio.png"
+    ln -sf "herolapse-studio.png" "$APPDIR/.DirIcon"
+fi
+
 if [[ -f "$REPO_ROOT/assets/herolapse-logo.svg" ]]; then
-    cp "$REPO_ROOT/assets/herolapse-logo.svg" "$APPDIR/herolapse-studio.svg"
     cp "$REPO_ROOT/assets/herolapse-logo.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/herolapse-studio.svg"
 fi
 
@@ -44,7 +53,8 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 export PATH="${HERE}/usr/bin:${PATH}"
 exec "${HERE}/usr/bin/herolapse-studio" "$@"
 EOF
-chmod +x "$APPDIR/AppRun"
+chmod 0755 "$APPDIR/AppRun"
+chmod -R a+rX "$APPDIR"
 
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 mkdir -p "$(dirname "$OUTPUT_APPIMAGE")"

@@ -4,5 +4,5 @@ Name=Herolapse Studio
 Comment=High-throughput timelapse photo filtering, watermarking, sequence renaming, and video rendering studio
 Exec=herolapse-studio
 Icon=herolapse-studio
-Categories=Graphics;Photography;AudioVideo;
+Categories=Graphics;Photography;
 Terminal=false
