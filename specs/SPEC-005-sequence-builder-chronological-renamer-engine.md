@@ -1,15 +1,17 @@
 ---
 id: SPEC-005
 title: "Sequence Builder Chronological Renamer Engine"
-status: approved
+status: completed
 depends_on:
   - SPEC-001
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/sequence_builder.rs
 ---
+
 
 
 # SPEC-005: Sequence Builder Chronological Renamer Engine
