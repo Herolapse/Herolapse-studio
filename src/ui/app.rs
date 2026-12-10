@@ -1457,7 +1457,7 @@ impl HerolapseApp {
         }
 
         egui::SidePanel::left("hero_left")
-            .default_width(330.0)
+            .exact_width(330.0)
             .resizable(false)
             .frame(transparent_panel_frame().inner_margin(Margin {
                 left: 18.0,
@@ -1689,9 +1689,21 @@ impl HerolapseApp {
                                 .as_deref()
                                 .unwrap_or("--")
                                 .to_string();
-                            ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(ref cur) = self.hero.selected_preset {
+                                    if ui
+                                        .add_sized(
+                                            [68.0, 32.0],
+                                            egui::Button::new(t(lang, TextKey::DeletePreset)),
+                                        )
+                                        .clicked()
+                                    {
+                                        delete_preset_name = Some(cur.clone());
+                                    }
+                                }
+                                let combo_w = ui.available_width().max(80.0);
                                 egui::ComboBox::from_id_salt("preset_selector")
-                                    .width((ui.available_width() - 78.0).max(100.0))
+                                    .width(combo_w)
                                     .selected_text(&sel_label)
                                     .show_ui(ui, |ui| {
                                         for preset in &self.settings.presets {
@@ -1709,23 +1721,27 @@ impl HerolapseApp {
                                             }
                                         }
                                     });
-                                if let Some(ref cur) = self.hero.selected_preset {
-                                    if ui.button(t(lang, TextKey::DeletePreset)).clicked() {
-                                        delete_preset_name = Some(cur.clone());
-                                    }
-                                }
                             });
                         }
 
-                        ui.horizontal(|ui| {
-                            ui.add_sized(
-                                [(ui.available_width() - 72.0).max(100.0), 32.0],
-                                egui::TextEdit::singleline(&mut self.hero.preset_name_input)
-                                    .hint_text(t(lang, TextKey::PresetNamePlaceholder)),
-                            );
-                            if ui.button(t(lang, TextKey::SavePreset)).clicked() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_sized(
+                                    [68.0, 32.0],
+                                    egui::Button::new(t(lang, TextKey::SavePreset)),
+                                )
+                                .clicked()
+                            {
                                 save_preset_clicked = true;
                             }
+                            let edit_w = ui.available_width().max(80.0);
+                            ui.add_sized(
+                                [edit_w, 32.0],
+                                egui::TextEdit::singleline(&mut self.hero.preset_name_input)
+                                    .margin(Margin::symmetric(10.0, 7.0))
+                                    .vertical_align(Align::Center)
+                                    .hint_text(t(lang, TextKey::PresetNamePlaceholder)),
+                            );
                         });
                     });
 
@@ -2246,7 +2262,7 @@ impl HerolapseApp {
         }
 
         egui::SidePanel::left("stamper_left")
-            .default_width(330.0)
+            .exact_width(330.0)
             .resizable(false)
             .frame(transparent_panel_frame().inner_margin(Margin {
                 left: 18.0,
