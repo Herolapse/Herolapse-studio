@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::fs;
-use std::io::{BufReader, Cursor};
+use std::fs::{self, File};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -18,6 +18,7 @@ use crate::error::{AppError, Result};
 
 pub const CACHE_DB_NAME: &str = "herolapse_studio_cache.db";
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tiff", "bmp"];
+pub const FAST_NAS_HEADER_BYTES: usize = 65_536;
 
 const DB_CHANNEL_BOUND: usize = 256;
 const THUMB_HEIGHT: u32 = 300;
@@ -68,12 +69,14 @@ pub struct ScanReport {
 struct RawPhoto {
     filename: String,
     bytes: Option<Vec<u8>>,
+    embedded_thumb: Option<Vec<u8>>,
     mtime: String,
 }
 
 pub struct PhotoIndexer {
     source_dir: PathBuf,
     db_path: PathBuf,
+    fast_nas_mode: bool,
 }
 
 impl PhotoIndexer {
@@ -89,9 +92,59 @@ impl PhotoIndexer {
         let indexer = Self {
             source_dir,
             db_path,
+            fast_nas_mode: false,
         };
         indexer.init_db()?;
         Ok(indexer)
+    }
+
+    pub fn with_fast_nas_mode(mut self, enabled: bool) -> Self {
+        self.fast_nas_mode = enabled;
+        self
+    }
+
+    pub fn set_fast_nas_mode(&mut self, enabled: bool) {
+        self.fast_nas_mode = enabled;
+    }
+
+    pub fn fast_nas_mode(&self) -> bool {
+        self.fast_nas_mode
+    }
+
+    pub fn prune_missing_files(&self) -> Result<usize> {
+        let disk_files: HashSet<String> = discover_supported_images(&self.source_dir)?
+            .into_iter()
+            .collect();
+        let mut conn = open_cache_connection(&self.db_path)?;
+        let stale: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT filename FROM photos")
+                .map_err(|e| AppError::InvalidInput(format!("SQLite prune query error: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| AppError::InvalidInput(format!("SQLite prune map error: {e}")))?;
+            rows.filter_map(|r| r.ok())
+                .filter(|name| !disk_files.contains(name))
+                .collect()
+        };
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| AppError::InvalidInput(format!("SQLite prune tx error: {e}")))?;
+        {
+            let mut del = tx
+                .prepare_cached("DELETE FROM photos WHERE filename = ?1")
+                .map_err(|e| AppError::InvalidInput(format!("SQLite prune del error: {e}")))?;
+            for name in &stale {
+                del.execute(params![name])
+                    .map_err(|e| AppError::InvalidInput(format!("SQLite prune exec error: {e}")))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| AppError::InvalidInput(format!("SQLite prune commit error: {e}")))?;
+        Ok(stale.len())
     }
 
     pub fn db_path(&self) -> &Path {
@@ -178,6 +231,7 @@ impl PhotoIndexer {
             ));
         }
 
+        let _ = self.prune_missing_files()?;
         let all_files = discover_supported_images(&self.source_dir)?;
         let total_files = all_files.len();
 
@@ -293,9 +347,10 @@ impl PhotoIndexer {
             }
             drop(db_tx);
 
-            // Stage 1: Bounded I/O Intake Workers (single read per file)
+            // Stage 1: Bounded I/O Intake Workers (64KB partial read in Fast NAS Mode, single full read otherwise)
             let to_scan_ref = &to_scan;
             let next_idx_ref = &next_idx;
+            let fast_nas = self.fast_nas_mode;
             let mut io_handles = Vec::with_capacity(io_workers);
             for _ in 0..io_workers {
                 let tx = io_tx.clone();
@@ -310,11 +365,26 @@ impl PhotoIndexer {
                     let filename = &to_scan_ref[idx];
                     let path = source_dir.join(filename);
                     let mtime = mtime_formatted(&path);
-                    let bytes = fs::read(&path).ok();
+
+                    let (bytes, embedded_thumb) = if fast_nas && is_jpeg_extension(&path) {
+                        if let Some(header) = read_header_bytes(&path, FAST_NAS_HEADER_BYTES) {
+                            if let Some(thumb) = extract_embedded_exif_thumbnail(&header) {
+                                (Some(header), Some(thumb))
+                            } else {
+                                (fs::read(&path).ok(), None)
+                            }
+                        } else {
+                            (None, None)
+                        }
+                    } else {
+                        (fs::read(&path).ok(), None)
+                    };
+
                     if tx
                         .send(RawPhoto {
                             filename: filename.clone(),
                             bytes,
+                            embedded_thumb,
                             mtime,
                         })
                         .is_err()
@@ -617,8 +687,11 @@ fn process_raw_photo(raw: RawPhoto) -> PhotoRecord {
         _ => None,
     };
 
-    let (sharpness_score, thumbnail) =
-        compute_sharpness_and_thumbnail_from_bytes(&bytes).unwrap_or((0.0, Vec::new()));
+    let (sharpness_score, thumbnail) = if let Some(ref embedded) = raw.embedded_thumb {
+        compute_sharpness_and_thumbnail_from_bytes(embedded).unwrap_or((0.0, Vec::new()))
+    } else {
+        compute_sharpness_and_thumbnail_from_bytes(&bytes).unwrap_or((0.0, Vec::new()))
+    };
 
     PhotoRecord {
         filename: raw.filename,
@@ -736,4 +809,89 @@ fn flush_batch(conn: &mut Connection, batch: &[PhotoRecord]) -> Result<()> {
     tx.commit()
         .map_err(|e| AppError::InvalidInput(format!("SQLite commit error: {e}")))?;
     Ok(())
+}
+
+fn is_jpeg_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
+        .unwrap_or(false)
+}
+
+fn read_header_bytes(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(max_bytes.min(65_536));
+    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Extracts an embedded JPEG thumbnail from the EXIF APP1 IFD1 block inside `header_bytes`.
+pub fn extract_embedded_exif_thumbnail(header_bytes: &[u8]) -> Option<Vec<u8>> {
+    if header_bytes.len() < 16 || header_bytes[0] != 0xFF || header_bytes[1] != 0xD8 {
+        return None;
+    }
+
+    // Locate the APP1 Exif\0\0 segment and its TIFF slice
+    let tiff_slice = find_exif_tiff_slice(header_bytes)?;
+
+    let mut reader = BufReader::new(Cursor::new(header_bytes));
+    let exif = ExifReader::new().read_from_container(&mut reader).ok()?;
+
+    let offset = exif
+        .get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?
+        .value
+        .get_uint(0)? as usize;
+    let length = exif
+        .get_field(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)?
+        .value
+        .get_uint(0)? as usize;
+
+    if length < 4 {
+        return None;
+    }
+    let end = offset.checked_add(length)?;
+    if end > tiff_slice.len() {
+        return None;
+    }
+    let thumb = &tiff_slice[offset..end];
+    if thumb[0] != 0xFF || thumb[1] != 0xD8 {
+        return None;
+    }
+    Some(thumb.to_vec())
+}
+
+fn find_exif_tiff_slice(bytes: &[u8]) -> Option<&[u8]> {
+    let mut i = 2usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] != 0xFF {
+            break;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if (0xD0..=0xD8).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 2 > bytes.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            break;
+        }
+        let payload = &bytes[i + 2..i + seg_len];
+        if marker == 0xE1 && payload.len() > 6 && payload.starts_with(b"Exif\0\0") {
+            return Some(&payload[6..]);
+        }
+        i += seg_len;
+    }
+    None
 }

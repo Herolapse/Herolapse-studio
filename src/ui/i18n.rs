@@ -16,6 +16,7 @@ pub enum TextKey {
     FilterConfigTitle,
     SelectSource,
     SelectDestination,
+    FastNasMode,
     NoFolderSelected,
     NoFileSelected,
     DateRangeLabel,
@@ -81,6 +82,7 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::FilterConfigTitle,
     TextKey::SelectSource,
     TextKey::SelectDestination,
+    TextKey::FastNasMode,
     TextKey::NoFolderSelected,
     TextKey::NoFileSelected,
     TextKey::DateRangeLabel,
@@ -164,6 +166,9 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
 
         (Language::En, TextKey::SelectDestination) => "Destination Folder",
         (Language::It, TextKey::SelectDestination) => "Cartella Destinazione",
+
+        (Language::En, TextKey::FastNasMode) => "Fast NAS Mode (64 KB header)",
+        (Language::It, TextKey::FastNasMode) => "Modalita NAS Veloce (header 64 KB)",
 
         (Language::En, TextKey::NoFolderSelected) => "No folder selected",
         (Language::It, TextKey::NoFolderSelected) => "Nessuna cartella",

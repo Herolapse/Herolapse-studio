@@ -1,15 +1,17 @@
 ---
 id: SPEC-010
 title: "Fast NAS Mode & SQLite Cache Pruning"
-status: approved
+status: completed
 depends_on:
   - SPEC-009
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/indexer_fast_nas_prune.rs
 ---
+
 
 
 # SPEC-010: Fast NAS Mode & SQLite Cache Pruning

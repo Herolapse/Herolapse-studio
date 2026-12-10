@@ -139,6 +139,7 @@ enum VideoWorkerMsg {
 struct HeroSelectTabState {
     source_dir: Option<PathBuf>,
     dest_dir: Option<PathBuf>,
+    fast_nas_mode: bool,
     start_date: String,
     end_date: String,
     start_time: String,
@@ -172,6 +173,7 @@ impl Default for HeroSelectTabState {
         Self {
             source_dir: None,
             dest_dir: None,
+            fast_nas_mode: false,
             start_date: today.clone(),
             end_date: today,
             start_time: "08:00".to_string(),
@@ -408,11 +410,13 @@ impl HerolapseApp {
         self.hero.busy = true;
         self.hero.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.hero.cancel_flag);
+        let fast_nas = self.hero.fast_nas_mode;
         let (tx, rx) = mpsc::channel();
         self.hero.rx = Some(rx);
 
         thread::spawn(move || match PhotoIndexer::new(&dir) {
             Ok(indexer) => {
+                let indexer = indexer.with_fast_nas_mode(fast_nas);
                 let tx_prog = tx.clone();
                 match indexer.scan_directory(
                     move |done, total| {
@@ -1202,6 +1206,18 @@ impl HerolapseApp {
                                 self.hero.dest_dir = Some(dir);
                             }
                         }
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(t(lang, TextKey::FastNasMode))
+                                    .size(12.5)
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                toggle_switch(ui, &mut self.hero.fast_nas_mode);
+                            });
+                        });
                     });
 
                     ui.add_space(10.0);
