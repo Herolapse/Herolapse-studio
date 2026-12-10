@@ -78,6 +78,11 @@ pub enum TextKey {
     FpsLabel,
     AntiFlickerFadeCheckbox,
     GenerateTimelapse,
+    FfmpegMissingTitle,
+    FfmpegMissingPrompt,
+    DownloadFfmpeg,
+    DownloadingFfmpeg,
+    FfmpegDownloadComplete,
     ErrMissingFolders,
     ErrMissingPrefix,
     ErrInvalidNumber,
@@ -156,6 +161,11 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::FpsLabel,
     TextKey::AntiFlickerFadeCheckbox,
     TextKey::GenerateTimelapse,
+    TextKey::FfmpegMissingTitle,
+    TextKey::FfmpegMissingPrompt,
+    TextKey::DownloadFfmpeg,
+    TextKey::DownloadingFfmpeg,
+    TextKey::FfmpegDownloadComplete,
     TextKey::ErrMissingFolders,
     TextKey::ErrMissingPrefix,
     TextKey::ErrInvalidNumber,
@@ -374,6 +384,25 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
 
         (Language::En, TextKey::GenerateTimelapse) => "Generate Timelapse Video",
         (Language::It, TextKey::GenerateTimelapse) => "Genera Timelapse Video",
+
+        (Language::En, TextKey::FfmpegMissingTitle) => "FFmpeg Not Found",
+        (Language::It, TextKey::FfmpegMissingTitle) => "FFmpeg non trovato",
+
+        (Language::En, TextKey::FfmpegMissingPrompt) => {
+            "FFmpeg is required to render timelapse videos. Download it automatically from the matching Herolapse Studio release?"
+        }
+        (Language::It, TextKey::FfmpegMissingPrompt) => {
+            "FFmpeg e necessario per creare i video timelapse. Scaricarlo automaticamente dalla release corrispondente di Herolapse Studio?"
+        }
+
+        (Language::En, TextKey::DownloadFfmpeg) => "Download FFmpeg",
+        (Language::It, TextKey::DownloadFfmpeg) => "Scarica FFmpeg",
+
+        (Language::En, TextKey::DownloadingFfmpeg) => "Downloading FFmpeg...",
+        (Language::It, TextKey::DownloadingFfmpeg) => "Download di FFmpeg in corso...",
+
+        (Language::En, TextKey::FfmpegDownloadComplete) => "FFmpeg downloaded successfully",
+        (Language::It, TextKey::FfmpegDownloadComplete) => "FFmpeg scaricato con successo",
 
         (Language::En, TextKey::ErrMissingFolders) => {
             "Please select both input and output folders."

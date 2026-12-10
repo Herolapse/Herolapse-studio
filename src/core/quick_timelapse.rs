@@ -1,6 +1,6 @@
 use std::fs;
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,6 +9,7 @@ use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::ImageReader;
 
 use crate::core::indexer::{discover_supported_images, open_cache_connection, CACHE_DB_NAME};
+use crate::core::settings::default_settings_path;
 use crate::error::{AppError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +46,131 @@ pub struct TimelapseReport {
     pub total_frames: usize,
     pub rendered_frames: usize,
     pub cancelled: bool,
+}
+
+pub fn default_ffmpeg_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    if let Some(config_dir) = default_settings_path().parent() {
+        dirs.push(config_dir.join("bin"));
+    }
+    dirs
+}
+
+pub fn default_ffmpeg_install_path() -> PathBuf {
+    let bin_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    default_settings_path()
+        .parent()
+        .map(|p| p.join("bin").join(bin_name))
+        .unwrap_or_else(|| PathBuf::from(bin_name))
+}
+
+pub fn resolve_ffmpeg_binary(configured: &str, search_dirs: &[PathBuf]) -> PathBuf {
+    if configured != "ffmpeg" {
+        return PathBuf::from(configured);
+    }
+    let candidate_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    for dir in search_dirs {
+        let candidate = dir.join(candidate_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("ffmpeg")
+}
+
+pub fn is_ffmpeg_available(configured: &str, search_dirs: &[PathBuf]) -> bool {
+    let resolved = resolve_ffmpeg_binary(configured, search_dirs);
+    Command::new(resolved)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn ffmpeg_release_download_url(version: &str) -> String {
+    let clean = version.trim().trim_start_matches('v');
+    format!(
+        "https://github.com/Herolapse/Herolapse-studio/releases/download/v{clean}/ffmpeg-windows-x86_64.exe"
+    )
+}
+
+pub fn download_ffmpeg_to(
+    url: &str,
+    dest_path: &Path,
+    cancel_flag: &AtomicBool,
+) -> Result<PathBuf> {
+    let part_path = PathBuf::from(format!("{}.part", dest_path.display()));
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        let _ = fs::remove_file(&part_path);
+        return Err(AppError::Cancelled);
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let response = ureq::get(url).call().map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        AppError::ExternalTool(format!("failed to download FFmpeg from '{url}': {e}"))
+    })?;
+
+    let mut reader = response.into_reader();
+    let mut file = fs::File::create(&part_path)?;
+    let mut buf = [0u8; 64 * 1024];
+
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(AppError::Cancelled);
+        }
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&part_path);
+                return Err(AppError::ExternalTool(format!(
+                    "failed while downloading FFmpeg: {e}"
+                )));
+            }
+        };
+        if let Err(e) = file.write_all(&buf[..n]) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(AppError::Io(e));
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&part_path, fs::Permissions::from_mode(0o755))?;
+    }
+
+    fs::rename(&part_path, dest_path)?;
+    Ok(dest_path.to_path_buf())
 }
 
 pub fn compute_sampling_plan(
@@ -212,7 +338,8 @@ where
 
     let size_arg = format!("{}x{}", config.width, config.height);
     let fps_arg = format!("{}", config.fps);
-    let mut child = Command::new(&config.ffmpeg_bin)
+    let resolved_ffmpeg = resolve_ffmpeg_binary(&config.ffmpeg_bin, &default_ffmpeg_search_dirs());
+    let mut child = Command::new(&resolved_ffmpeg)
         .args([
             "-y",
             "-f",
@@ -240,7 +367,7 @@ where
         .map_err(|e| {
             AppError::ExternalTool(format!(
                 "failed to launch '{}': {e}. Please ensure ffmpeg is installed and on PATH.",
-                config.ffmpeg_bin
+                resolved_ffmpeg.display()
             ))
         })?;
 

@@ -16,7 +16,9 @@ use crate::core::hero_select::{
 };
 use crate::core::indexer::{format_scan_throughput, PhotoIndexer, ScanReport};
 use crate::core::quick_timelapse::{
-    render_timelapse, render_timelapse_from_list, TimelapseConfig, TimelapseReport,
+    default_ffmpeg_install_path, default_ffmpeg_search_dirs, download_ffmpeg_to,
+    ffmpeg_release_download_url, is_ffmpeg_available, render_timelapse, render_timelapse_from_list,
+    TimelapseConfig, TimelapseReport,
 };
 use crate::core::sequence_builder::{
     build_sequence, build_sequence_from_list, SequenceMode, SequencePhase, SequenceReport,
@@ -143,6 +145,7 @@ enum SeqWorkerMsg {
 enum VideoWorkerMsg {
     Progress(usize, usize),
     Done(TimelapseReport),
+    FfmpegDownloadDone(Result<PathBuf>),
     Error(String),
 }
 
@@ -308,6 +311,7 @@ struct QuickTimelapseTabState {
     duration_secs: String,
     fps: String,
     anti_flicker_fade: bool,
+    show_ffmpeg_download_modal: bool,
     progress: f32,
     status_text: String,
     error_text: Option<String>,
@@ -325,6 +329,7 @@ impl Default for QuickTimelapseTabState {
             duration_secs: "10".to_string(),
             fps: "30".to_string(),
             anti_flicker_fade: true,
+            show_ffmpeg_download_modal: false,
             progress: 0.0,
             status_text: String::new(),
             error_text: None,
@@ -968,6 +973,11 @@ impl HerolapseApp {
             return;
         };
 
+        if !is_ffmpeg_available("ffmpeg", &default_ffmpeg_search_dirs()) {
+            self.timelapse.show_ffmpeg_download_modal = true;
+            return;
+        }
+
         let cfg = TimelapseConfig {
             duration_secs: duration,
             fps,
@@ -1213,6 +1223,24 @@ impl HerolapseApp {
                         } else {
                             t(lang, TextKey::Completed).to_string()
                         };
+                        finished = true;
+                    }
+                    VideoWorkerMsg::FfmpegDownloadDone(res) => {
+                        match res {
+                            Ok(_) => {
+                                self.timelapse.progress = 1.0;
+                                self.timelapse.status_text =
+                                    t(lang, TextKey::FfmpegDownloadComplete).to_string();
+                                self.timelapse.error_text = None;
+                            }
+                            Err(AppError::Cancelled) => {
+                                self.timelapse.status_text =
+                                    t(lang, TextKey::Cancelled).to_string();
+                            }
+                            Err(e) => {
+                                self.timelapse.error_text = Some(e.to_string());
+                            }
+                        }
                         finished = true;
                     }
                     VideoWorkerMsg::Error(err) => {
@@ -2648,6 +2676,65 @@ impl HerolapseApp {
                     }
                 });
             });
+
+        if self.timelapse.show_ffmpeg_download_modal {
+            let mut open = self.timelapse.show_ffmpeg_download_modal;
+            let mut start_download = false;
+            let mut close_modal = false;
+            egui::Window::new(t(lang, TextKey::FfmpegMissingTitle))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    ui.label(t(lang, TextKey::FfmpegMissingPrompt));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(t(lang, TextKey::Cancel)).clicked() {
+                            close_modal = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button(
+                                    RichText::new(t(lang, TextKey::DownloadFfmpeg))
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                )
+                                .clicked()
+                            {
+                                start_download = true;
+                                close_modal = true;
+                            }
+                        });
+                    });
+                });
+            self.timelapse.show_ffmpeg_download_modal = open && !close_modal;
+            if start_download {
+                self.start_ffmpeg_download();
+            }
+        }
+    }
+
+    fn start_ffmpeg_download(&mut self) {
+        if self.timelapse.busy {
+            return;
+        }
+        let url = ffmpeg_release_download_url(env!("CARGO_PKG_VERSION"));
+        let dest = default_ffmpeg_install_path();
+        self.timelapse.error_text = None;
+        self.timelapse.progress = 0.0;
+        self.timelapse.status_text = t(self.language, TextKey::DownloadingFfmpeg).to_string();
+        self.timelapse.busy = true;
+        self.timelapse.cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&self.timelapse.cancel_flag);
+        let (tx, rx) = mpsc::channel();
+        self.timelapse.rx = Some(rx);
+
+        thread::spawn(move || {
+            let res = download_ffmpeg_to(&url, &dest, &cancel);
+            let _ = tx.send(VideoWorkerMsg::FfmpegDownloadDone(res));
+        });
     }
 }
 

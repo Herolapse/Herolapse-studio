@@ -1,16 +1,18 @@
 ---
 id: SPEC-014
 title: "Windows PE Icon, On-Demand FFmpeg Release Download & Linux AppImage Packaging"
-status: approved
+status: completed
 depends_on:
   - SPEC-001
   - SPEC-006
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/packaging_release.rs
 ---
+
 
 
 # SPEC-014: Windows PE Icon, On-Demand FFmpeg Release Download & Linux AppImage Packaging
