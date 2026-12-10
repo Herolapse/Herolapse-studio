@@ -1030,7 +1030,7 @@ impl HerolapseApp {
                         IconKind::Video,
                     ),
                 ];
-                let est_tabs_w = 640.0_f32.min((bar_rect.width() - 320.0).max(200.0));
+                let est_tabs_w = 680.0_f32.min((bar_rect.width() - 320.0).max(200.0));
                 let center_rect = Rect::from_center_size(
                     bar_rect.center(),
                     Vec2::new(est_tabs_w, bar_rect.height()),
@@ -1040,43 +1040,40 @@ impl HerolapseApp {
                         .max_rect(center_rect)
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
-                        ui.columns(4, |cols| {
-                            for (i, (tab, key, icon_kind)) in tabs.into_iter().enumerate() {
-                                let active = self.active_tab == tab;
-                                let fill = if active {
-                                    ACCENT_PRIMARY
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                let text_color = if active {
-                                    Color32::WHITE
-                                } else {
-                                    TEXT_SECONDARY
-                                };
-                                let label = RichText::new(t(lang, key))
-                                    .size(14.5)
-                                    .color(text_color)
-                                    .strong();
-                                let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active)
-                                {
-                                    egui::Button::image_and_text(
-                                        ImageSource::from((tex.id(), Vec2::splat(16.0))),
-                                        label,
-                                    )
-                                } else {
-                                    egui::Button::new(label)
-                                }
-                                .fill(fill)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(CORNER_RADIUS));
-                                if cols[i]
-                                    .add_sized([cols[i].available_width(), 40.0], btn)
-                                    .clicked()
-                                {
-                                    self.active_tab = tab;
-                                }
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        for (tab, key, icon_kind) in tabs {
+                            let active = self.active_tab == tab;
+                            let fill = if active {
+                                ACCENT_PRIMARY
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let text_color = if active {
+                                Color32::WHITE
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            let label = RichText::new(t(lang, key))
+                                .size(14.5)
+                                .color(text_color)
+                                .strong();
+                            let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active) {
+                                egui::Button::image_and_text(
+                                    ImageSource::from((tex.id(), Vec2::splat(16.0))),
+                                    label,
+                                )
+                            } else {
+                                egui::Button::new(label)
                             }
-                        });
+                            .wrap_mode(egui::TextWrapMode::Extend)
+                            .fill(fill)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(CORNER_RADIUS))
+                            .min_size(Vec2::new(0.0, 40.0));
+                            if ui.add(btn).clicked() {
+                                self.active_tab = tab;
+                            }
+                        }
                     },
                 );
 
