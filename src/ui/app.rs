@@ -1654,7 +1654,11 @@ impl HerolapseApp {
                             );
                         }
 
-                        let box_size = Vec2::new(124.0, 44.0);
+                        let preview_font_px = (rect.height() * 0.045).max(12.0);
+                        let box_size = Vec2::new(
+                            (preview_font_px * 6.2).max(96.0),
+                            (preview_font_px * 2.55).max(36.0),
+                        );
                         let box_x = rect.min.x
                             + (self.stamper.x_pct * (rect.width() - box_size.x)).max(0.0);
                         let box_y = rect.min.y
@@ -1687,10 +1691,10 @@ impl HerolapseApp {
                         );
                         painter.rect_stroke(box_rect, 4.0, Stroke::new(2.0_f32, DANGER_PRIMARY));
                         painter.text(
-                            box_rect.center(),
-                            egui::Align2::CENTER_CENTER,
+                            box_rect.min + Vec2::new(4.0, 2.0),
+                            egui::Align2::LEFT_TOP,
                             "2025/06/15\n14:30:05",
-                            egui::FontId::monospace(13.0),
+                            egui::FontId::proportional(preview_font_px),
                             Color32::from_rgb(255, 70, 70),
                         );
                     });

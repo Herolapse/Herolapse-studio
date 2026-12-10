@@ -3,6 +3,7 @@ use std::io::{BufReader, Cursor};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use chrono::NaiveDateTime;
 use exif::{In, Reader as ExifReader, Tag};
 use image::codecs::jpeg::JpegEncoder;
@@ -11,9 +12,11 @@ use rayon::prelude::*;
 
 use crate::error::{AppError, Result};
 
+const INTER_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum WatermarkPosition {
-    /// Normalized top-left coordinates in [0.0, 1.0], clamped so text stays in-bounds.
+    /// Normalized coordinates in [0.0, 1.0]: 0.0 = top/left edge, 0.5 = centered, 1.0 = bottom/right edge.
     Normalized { x_pct: f32, y_pct: f32 },
     /// Exact pixel top-left coordinates.
     Absolute { x: i32, y: i32 },
@@ -68,10 +71,8 @@ pub fn resolve_timestamp_origin(
         WatermarkPosition::Normalized { x_pct, y_pct } => {
             let max_x = img_w.saturating_sub(text_w) as f32;
             let max_y = img_h.saturating_sub(text_h) as f32;
-            let raw_x = (*x_pct * img_w as f32).round();
-            let raw_y = (*y_pct * img_h as f32).round();
-            let clamped_x = raw_x.clamp(0.0, max_x) as i32;
-            let clamped_y = raw_y.clamp(0.0, max_y) as i32;
+            let clamped_x = (*x_pct * max_x).round().clamp(0.0, max_x) as i32;
+            let clamped_y = (*y_pct * max_y).round().clamp(0.0, max_y) as i32;
             (clamped_x, clamped_y)
         }
         WatermarkPosition::Absolute { x, y } => (*x, *y),
@@ -108,22 +109,26 @@ pub fn stamp_single_image(
     let mut rgb = dyn_img.to_rgb8();
     let (img_w, img_h) = rgb.dimensions();
 
+    let font = FontRef::try_from_slice(INTER_FONT_BYTES)
+        .map_err(|e| AppError::InvalidInput(format!("failed to load embedded Inter font: {e}")))?;
+
     let font_px = config
         .font_size_px
-        .unwrap_or_else(|| (img_h as f32 * 0.045).max(12.0));
-    let scale = (font_px / 7.0).round().max(1.0) as u32;
+        .unwrap_or_else(|| (img_h as f32 * 0.045).max(14.0));
+    let scale = PxScale::from(font_px);
 
     let lines: Vec<&str> = formatted.lines().collect();
-    let (text_w, text_h) = measure_bitmap_lines(&lines, scale);
+    let (text_w, text_h) = measure_ttf_lines(&font, scale, &lines);
     let (origin_x, origin_y) =
         resolve_timestamp_origin(img_w, img_h, text_w, text_h, &config.position);
 
-    draw_bitmap_lines(
+    draw_ttf_lines(
         &mut rgb,
+        &font,
+        scale,
         &lines,
         origin_x,
         origin_y,
-        scale,
         Rgb(config.color_rgb),
     );
 
@@ -339,78 +344,86 @@ fn inject_exif_app1_segment(encoded_jpeg: &[u8], exif_app1: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 5x7 crisp bitmap glyphs for timestamp characters (`0-9`, `/`, `:`, `-`, space).
-fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
-        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        _ => [0; 7],
+fn measure_line_width(font: &FontRef<'_>, scale: PxScale, line: &str) -> f32 {
+    let scaled = font.as_scaled(scale);
+    let mut width = 0.0_f32;
+    let mut prev = None;
+    for ch in line.chars() {
+        let gid = scaled.glyph_id(ch);
+        if let Some(p) = prev {
+            width += scaled.kern(p, gid);
+        }
+        width += scaled.h_advance(gid);
+        prev = Some(gid);
     }
+    width
 }
 
-fn measure_bitmap_lines(lines: &[&str], scale: u32) -> (u32, u32) {
-    let char_advance = 6 * scale;
-    let line_height = 7 * scale;
-    let line_gap = 2 * scale;
+fn measure_ttf_lines(font: &FontRef<'_>, scale: PxScale, lines: &[&str]) -> (u32, u32) {
+    if lines.is_empty() {
+        return (0, 0);
+    }
+    let scaled = font.as_scaled(scale);
+    let line_height = scaled.height();
+    let line_gap = (line_height * 0.18).max(2.0);
 
-    let max_chars = lines.iter().map(|l| l.chars().count() as u32).max().unwrap_or(0);
-    let width = if max_chars == 0 {
-        0
-    } else {
-        max_chars * char_advance - scale
-    };
-    let height = if lines.is_empty() {
-        0
-    } else {
-        (lines.len() as u32) * line_height + (lines.len() as u32 - 1) * line_gap
-    };
-    (width, height)
+    let max_w = lines
+        .iter()
+        .map(|l| measure_line_width(font, scale, l))
+        .fold(0.0_f32, f32::max);
+    let total_h =
+        line_height * (lines.len() as f32) + line_gap * ((lines.len().saturating_sub(1)) as f32);
+
+    (max_w.ceil().max(1.0) as u32, total_h.ceil().max(1.0) as u32)
 }
 
-fn draw_bitmap_lines(
+fn draw_ttf_lines(
     img: &mut RgbImage,
+    font: &FontRef<'_>,
+    scale: PxScale,
     lines: &[&str],
     origin_x: i32,
     origin_y: i32,
-    scale: u32,
     color: Rgb<u8>,
 ) {
     let (img_w, img_h) = img.dimensions();
-    let char_advance = (6 * scale) as i32;
-    let line_step = (9 * scale) as i32;
+    let scaled = font.as_scaled(scale);
+    let ascent = scaled.ascent();
+    let line_height = scaled.height();
+    let line_gap = (line_height * 0.18).max(2.0);
 
     for (line_idx, line) in lines.iter().enumerate() {
-        let base_y = origin_y + (line_idx as i32) * line_step;
-        for (char_idx, ch) in line.chars().enumerate() {
-            let base_x = origin_x + (char_idx as i32) * char_advance;
-            let glyph = glyph_5x7(ch);
-            for (row, &bits) in glyph.iter().enumerate() {
-                for col in 0..5u32 {
-                    if (bits & (1 << (4 - col))) != 0 {
-                        for sy in 0..scale {
-                            for sx in 0..scale {
-                                let px = base_x + (col * scale + sx) as i32;
-                                let py = base_y + (row as u32 * scale + sy) as i32;
-                                if px >= 0 && py >= 0 && (px as u32) < img_w && (py as u32) < img_h
-                                {
-                                    img.put_pixel(px as u32, py as u32, color);
-                                }
-                            }
-                        }
-                    }
-                }
+        let baseline_y =
+            origin_y as f32 + ascent + (line_idx as f32) * (line_height + line_gap);
+        let mut cursor_x = origin_x as f32;
+        let mut prev = None;
+
+        for ch in line.chars() {
+            let gid = scaled.glyph_id(ch);
+            if let Some(p) = prev {
+                cursor_x += scaled.kern(p, gid);
             }
+            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                outlined.draw(|gx, gy, coverage| {
+                    let cov = coverage.clamp(0.0, 1.0);
+                    if cov <= 0.01 {
+                        return;
+                    }
+                    let px = bounds.min.x as i32 + gx as i32;
+                    let py = bounds.min.y as i32 + gy as i32;
+                    if px >= 0 && py >= 0 && (px as u32) < img_w && (py as u32) < img_h {
+                        let dst = img.get_pixel_mut(px as u32, py as u32);
+                        let inv = 1.0 - cov;
+                        dst[0] = (color[0] as f32 * cov + dst[0] as f32 * inv).round() as u8;
+                        dst[1] = (color[1] as f32 * cov + dst[1] as f32 * inv).round() as u8;
+                        dst[2] = (color[2] as f32 * cov + dst[2] as f32 * inv).round() as u8;
+                    }
+                });
+            }
+            cursor_x += scaled.h_advance(gid);
+            prev = Some(gid);
         }
     }
 }
