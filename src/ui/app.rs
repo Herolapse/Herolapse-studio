@@ -2059,6 +2059,31 @@ impl HerolapseApp {
     }
 
     fn render_lightbox_modal(&mut self, ctx: &egui::Context) {
+        if self.hero.lightbox_index.is_none() {
+            return;
+        }
+
+        // Keyboard shortcuts (handled before texture load & render so there is no 1-frame flicker)
+        let (key_esc, key_left, key_right, key_excl) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::X),
+            )
+        });
+        if key_esc {
+            self.close_lightbox();
+            return;
+        }
+        if key_left {
+            self.lightbox_prev();
+        } else if key_right {
+            self.lightbox_next();
+        } else if key_excl {
+            self.toggle_lightbox_exclude();
+        }
+
         let Some(idx) = self.hero.lightbox_index else {
             return;
         };
@@ -2084,32 +2109,6 @@ impl HerolapseApp {
                 }
             }
             self.hero.lightbox_dirty = false;
-        }
-
-        // Keyboard shortcuts
-        let (key_esc, key_left, key_right, key_excl) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::Escape),
-                i.key_pressed(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::ArrowRight),
-                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::X),
-            )
-        });
-        if key_esc {
-            self.close_lightbox();
-            return;
-        }
-        if key_left {
-            self.lightbox_prev();
-            return;
-        }
-        if key_right {
-            self.lightbox_next();
-            return;
-        }
-        if key_excl {
-            self.toggle_lightbox_exclude();
-            return;
         }
 
         let lang = self.language;
@@ -2408,10 +2407,15 @@ impl HerolapseApp {
                         }
 
                         let preview_font_px = (rect.height() * 0.045).max(12.0);
-                        let box_size = Vec2::new(
-                            (preview_font_px * 6.2).max(96.0),
-                            (preview_font_px * 2.55).max(36.0),
+                        let sample_text = "2025/06/15\n14:30:05";
+                        let font_id = egui::FontId::proportional(preview_font_px);
+                        let text_galley = painter.layout_no_wrap(
+                            sample_text.to_string(),
+                            font_id,
+                            Color32::from_rgb(255, 70, 70),
                         );
+                        let pad = Vec2::new(6.0, 4.0);
+                        let box_size = text_galley.size() + pad * 2.0;
                         let box_x = rect.min.x
                             + (self.stamper.x_pct * (rect.width() - box_size.x)).max(0.0);
                         let box_y = rect.min.y
@@ -2443,11 +2447,9 @@ impl HerolapseApp {
                             Color32::from_rgba_unmultiplied(0, 0, 0, 95),
                         );
                         painter.rect_stroke(box_rect, 4.0, Stroke::new(2.0_f32, DANGER_PRIMARY));
-                        painter.text(
-                            box_rect.min + Vec2::new(4.0, 2.0),
-                            egui::Align2::LEFT_TOP,
-                            "2025/06/15\n14:30:05",
-                            egui::FontId::proportional(preview_font_px),
+                        painter.galley(
+                            box_rect.min + pad,
+                            text_galley,
                             Color32::from_rgb(255, 70, 70),
                         );
                     });
@@ -2981,21 +2983,24 @@ fn filtered_selection_banner(ui: &mut egui::Ui, lang: Language, count: usize) ->
         .inner_margin(Margin::symmetric(10.0, 6.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        t(lang, TextKey::UsingFilteredSelection),
-                        count
-                    ))
-                    .size(12.5)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button(t(lang, TextKey::ClearSelection)).clicked() {
-                        cleared = true;
-                    }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button(t(lang, TextKey::ClearSelection)).clicked() {
+                    cleared = true;
+                }
+                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{} {}",
+                                t(lang, TextKey::UsingFilteredSelection),
+                                count
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
                 });
             });
         });
