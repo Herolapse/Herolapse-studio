@@ -39,7 +39,28 @@ use crate::ui::theme::{
 
 const EMBEDDED_ICON_BYTES: &[u8] = include_bytes!("../../assets/herolapse.ico");
 const HERO_PAGE_SIZE: usize = 50;
-const HERO_GRID_COLS: usize = 3;
+
+pub const COMPACT_HEADER_BREAKPOINT: f32 = 1050.0;
+pub const COMPACT_SIDEBAR_BREAKPOINT: f32 = 880.0;
+pub const COMPACT_SUMMARY_BREAKPOINT: f32 = 520.0;
+
+pub fn is_compact_header(viewport_width: f32) -> bool {
+    viewport_width.is_finite() && viewport_width < COMPACT_HEADER_BREAKPOINT
+}
+
+pub fn is_compact_sidebar(viewport_width: f32) -> bool {
+    viewport_width.is_finite() && viewport_width < COMPACT_SIDEBAR_BREAKPOINT
+}
+
+pub fn compute_gallery_columns(usable_width: f32) -> usize {
+    if !usable_width.is_finite() || usable_width < 420.0 {
+        1
+    } else if usable_width < 720.0 {
+        2
+    } else {
+        ((usable_width / 300.0).floor() as usize).clamp(3, 5)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTab {
@@ -343,6 +364,7 @@ impl Default for QuickTimelapseTabState {
 pub struct HerolapseApp {
     language: Language,
     active_tab: ActiveTab,
+    compact_filters_open: bool,
     settings: AppSettings,
     persist_settings: bool,
     bg_texture: Option<TextureHandle>,
@@ -366,6 +388,7 @@ impl HerolapseApp {
         Self {
             language: Language::En,
             active_tab: ActiveTab::HeroSelect,
+            compact_filters_open: false,
             settings: AppSettings::default(),
             persist_settings: false,
             bg_texture: None,
@@ -377,6 +400,14 @@ impl HerolapseApp {
             sequence: SequenceBuilderTabState::default(),
             timelapse: QuickTimelapseTabState::default(),
         }
+    }
+
+    pub fn set_compact_filters_open(&mut self, open: bool) {
+        self.compact_filters_open = open;
+    }
+
+    pub fn is_compact_filters_open(&self) -> bool {
+        self.compact_filters_open
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -1299,66 +1330,79 @@ impl HerolapseApp {
         self.paint_ambient_background(ctx);
 
         let lang = self.language;
+        let screen_w = ctx.screen_rect().width();
+        let compact_header = is_compact_header(screen_w);
 
-        // Divider-free top navigation bar with brand logo (left), centered tabs, and language selector (right)
+        let tabs = [
+            (
+                ActiveTab::HeroSelect,
+                TextKey::TabHeroSelect,
+                IconKind::Grid,
+            ),
+            (
+                ActiveTab::TimeStamper,
+                TextKey::TabTimeStamper,
+                IconKind::Clock,
+            ),
+            (
+                ActiveTab::SequenceBuilder,
+                TextKey::TabSequenceBuilder,
+                IconKind::Sequence,
+            ),
+            (
+                ActiveTab::QuickTimelapse,
+                TextKey::TabQuickTimelapse,
+                IconKind::Video,
+            ),
+        ];
+
+        // Divider-free top navigation bar (1-row desktop / 2-row compact)
         egui::TopBottomPanel::top("top_bar")
-            .frame(transparent_panel_frame().inner_margin(Margin::symmetric(18.0, 12.0)))
+            .frame(transparent_panel_frame().inner_margin(Margin::symmetric(18.0, 10.0)))
             .show_separator_line(false)
             .show(ctx, |ui| {
-                let bar_rect = ui.allocate_space(Vec2::new(ui.available_width(), 40.0)).1;
-
-                // Left: SVG brand logo + Herolapse Studio
-                ui.allocate_new_ui(
-                    egui::UiBuilder::new()
-                        .max_rect(bar_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
+                if compact_header {
+                    // Row 1: Brand left, Language right
+                    ui.horizontal(|ui| {
                         if let Some(ref logo) = self.logo_texture {
-                            ui.image((logo.id(), Vec2::splat(30.0)));
+                            ui.image((logo.id(), Vec2::splat(26.0)));
                         }
                         ui.label(
                             RichText::new(t(lang, TextKey::AppTitle))
-                                .size(17.5)
+                                .size(16.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
                         );
-                    },
-                );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let prev_lang = self.language;
+                            egui::ComboBox::from_id_salt("lang_selector")
+                                .selected_text(match self.language {
+                                    Language::En => "English",
+                                    Language::It => "Italiano",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.language,
+                                        Language::En,
+                                        "English",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.language,
+                                        Language::It,
+                                        "Italiano",
+                                    );
+                                });
+                            if self.language != prev_lang {
+                                self.save_settings_if_enabled();
+                            }
+                        });
+                    });
 
-                // Center: Borderless, container-less taller tab buttons centered across the header
-                let tabs = [
-                    (
-                        ActiveTab::HeroSelect,
-                        TextKey::TabHeroSelect,
-                        IconKind::Grid,
-                    ),
-                    (
-                        ActiveTab::TimeStamper,
-                        TextKey::TabTimeStamper,
-                        IconKind::Clock,
-                    ),
-                    (
-                        ActiveTab::SequenceBuilder,
-                        TextKey::TabSequenceBuilder,
-                        IconKind::Sequence,
-                    ),
-                    (
-                        ActiveTab::QuickTimelapse,
-                        TextKey::TabQuickTimelapse,
-                        IconKind::Video,
-                    ),
-                ];
-                let est_tabs_w = 680.0_f32.min((bar_rect.width() - 320.0).max(200.0));
-                let center_rect = Rect::from_center_size(
-                    bar_rect.center(),
-                    Vec2::new(est_tabs_w, bar_rect.height()),
-                );
-                ui.allocate_new_ui(
-                    egui::UiBuilder::new()
-                        .max_rect(center_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.add_space(6.0);
+
+                    // Row 2: Wrapping tab switcher
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         for (tab, key, icon_kind) in tabs {
                             let active = self.active_tab == tab;
                             let fill = if active {
@@ -1372,12 +1416,12 @@ impl HerolapseApp {
                                 TEXT_SECONDARY
                             };
                             let label = RichText::new(t(lang, key))
-                                .size(14.5)
+                                .size(13.5)
                                 .color(text_color)
                                 .strong();
                             let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active) {
                                 egui::Button::image_and_text(
-                                    ImageSource::from((tex.id(), Vec2::splat(16.0))),
+                                    ImageSource::from((tex.id(), Vec2::splat(15.0))),
                                     label,
                                 )
                             } else {
@@ -1387,35 +1431,112 @@ impl HerolapseApp {
                             .fill(fill)
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(CORNER_RADIUS))
-                            .min_size(Vec2::new(0.0, 40.0));
+                            .min_size(Vec2::new(0.0, 34.0));
                             if ui.add(btn).clicked() {
                                 self.active_tab = tab;
                             }
                         }
-                    },
-                );
+                    });
+                } else {
+                    let bar_rect = ui.allocate_space(Vec2::new(ui.available_width(), 40.0)).1;
 
-                // Right: Language selector
-                ui.allocate_new_ui(
-                    egui::UiBuilder::new()
-                        .max_rect(bar_rect)
-                        .layout(Layout::right_to_left(Align::Center)),
-                    |ui| {
-                        let prev_lang = self.language;
-                        egui::ComboBox::from_id_salt("lang_selector")
-                            .selected_text(match self.language {
-                                Language::En => "English",
-                                Language::It => "Italiano",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.language, Language::En, "English");
-                                ui.selectable_value(&mut self.language, Language::It, "Italiano");
-                            });
-                        if self.language != prev_lang {
-                            self.save_settings_if_enabled();
-                        }
-                    },
-                );
+                    // Left: SVG brand logo + Herolapse Studio
+                    ui.allocate_new_ui(
+                        egui::UiBuilder::new()
+                            .max_rect(bar_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                        |ui| {
+                            if let Some(ref logo) = self.logo_texture {
+                                ui.image((logo.id(), Vec2::splat(30.0)));
+                            }
+                            ui.label(
+                                RichText::new(t(lang, TextKey::AppTitle))
+                                    .size(17.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                        },
+                    );
+
+                    // Center: Borderless, container-less taller tab buttons centered across the header
+                    let est_tabs_w = 680.0_f32.min((bar_rect.width() - 320.0).max(200.0));
+                    let center_rect = Rect::from_center_size(
+                        bar_rect.center(),
+                        Vec2::new(est_tabs_w, bar_rect.height()),
+                    );
+                    ui.allocate_new_ui(
+                        egui::UiBuilder::new()
+                            .max_rect(center_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            for (tab, key, icon_kind) in tabs {
+                                let active = self.active_tab == tab;
+                                let fill = if active {
+                                    ACCENT_PRIMARY
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let text_color = if active {
+                                    Color32::WHITE
+                                } else {
+                                    TEXT_SECONDARY
+                                };
+                                let label = RichText::new(t(lang, key))
+                                    .size(14.5)
+                                    .color(text_color)
+                                    .strong();
+                                let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active)
+                                {
+                                    egui::Button::image_and_text(
+                                        ImageSource::from((tex.id(), Vec2::splat(16.0))),
+                                        label,
+                                    )
+                                } else {
+                                    egui::Button::new(label)
+                                }
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .fill(fill)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(CORNER_RADIUS))
+                                .min_size(Vec2::new(0.0, 40.0));
+                                if ui.add(btn).clicked() {
+                                    self.active_tab = tab;
+                                }
+                            }
+                        },
+                    );
+
+                    // Right: Language selector
+                    ui.allocate_new_ui(
+                        egui::UiBuilder::new()
+                            .max_rect(bar_rect)
+                            .layout(Layout::right_to_left(Align::Center)),
+                        |ui| {
+                            let prev_lang = self.language;
+                            egui::ComboBox::from_id_salt("lang_selector")
+                                .selected_text(match self.language {
+                                    Language::En => "English",
+                                    Language::It => "Italiano",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.language,
+                                        Language::En,
+                                        "English",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.language,
+                                        Language::It,
+                                        "Italiano",
+                                    );
+                                });
+                            if self.language != prev_lang {
+                                self.save_settings_if_enabled();
+                            }
+                        },
+                    );
+                }
             });
 
         match self.active_tab {
@@ -1456,495 +1577,119 @@ impl HerolapseApp {
             self.hero.textures_dirty = false;
         }
 
-        egui::SidePanel::left("hero_left")
-            .exact_width(360.0)
-            .resizable(false)
-            .frame(transparent_panel_frame().inner_margin(Margin {
-                left: 16.0,
-                right: 6.0,
-                top: 4.0,
-                bottom: 16.0,
-            }))
-            .show_separator_line(false)
-            .show(ctx, |ui| {
-                let sidebar_rect = ui.available_rect_before_wrap();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if ui.rect_contains_pointer(sidebar_rect) {
-                            let dy = ui.input(|i| i.smooth_scroll_delta.y);
-                            if dy.abs() > 0.0 {
-                                ui.scroll_with_delta(Vec2::new(0.0, dy * 1.2));
-                            }
-                        }
-                        let content_w = (ui.available_width() - 14.0).max(240.0);
-                        ui.set_max_width(content_w);
-                        ui.set_width(content_w);
-                        // Card 1: Directories
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_title(ui, t(lang, TextKey::FilterConfigTitle), None);
+        let screen_rect = ctx.screen_rect();
+        let compact_sidebar = is_compact_sidebar(screen_rect.width());
 
-                            if folder_picker_button(
+        if !compact_sidebar {
+            egui::SidePanel::left("hero_left")
+                .exact_width(360.0)
+                .resizable(false)
+                .frame(transparent_panel_frame().inner_margin(Margin {
+                    left: 16.0,
+                    right: 6.0,
+                    top: 4.0,
+                    bottom: 16.0,
+                }))
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    let sidebar_rect = ui.available_rect_before_wrap();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if ui.rect_contains_pointer(sidebar_rect) {
+                                let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                                if dy.abs() > 0.0 {
+                                    ui.scroll_with_delta(Vec2::new(0.0, dy * 1.2));
+                                }
+                            }
+                            let content_w = (ui.available_width() - 14.0).max(240.0);
+                            ui.set_max_width(content_w);
+                            ui.set_width(content_w);
+                            self.render_hero_filter_cards(
                                 ui,
-                                t(lang, TextKey::SelectSource),
-                                self.hero.source_dir.as_ref(),
-                                t(lang, TextKey::NoFolderSelected),
                                 folder_icon.as_ref(),
-                                !self.hero.busy,
-                            ) {
-                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                    self.start_hero_scan(dir);
-                                }
-                            }
-
-                            if folder_picker_button(
-                                ui,
-                                t(lang, TextKey::SelectDestination),
-                                self.hero.dest_dir.as_ref(),
-                                t(lang, TextKey::NoFolderSelected),
-                                folder_icon.as_ref(),
-                                true,
-                            ) {
-                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                    self.hero.dest_dir = Some(dir);
-                                }
-                            }
-
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(t(lang, TextKey::FastNasMode))
-                                        .size(12.5)
-                                        .color(TEXT_SECONDARY),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    toggle_switch(ui, &mut self.hero.fast_nas_mode);
-                                });
-                            });
-                        });
-
-                        ui.add_space(10.0);
-
-                        // Card 2: Schedule
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_title(ui, t(lang, TextKey::DateRangeLabel), None);
-
-                            ui.columns(2, |cols| {
-                                styled_text_edit(&mut cols[0], &mut self.hero.start_date);
-                                styled_text_edit(&mut cols[1], &mut self.hero.end_date);
-                            });
-
-                            ui.label(
-                                RichText::new(t(lang, TextKey::TimeRangeLabel))
-                                    .size(12.5)
-                                    .color(TEXT_SECONDARY),
-                            );
-                            ui.columns(2, |cols| {
-                                styled_text_edit(&mut cols[0], &mut self.hero.start_time);
-                                styled_text_edit(&mut cols[1], &mut self.hero.end_time);
-                            });
-
-                            ui.label(
-                                RichText::new(t(lang, TextKey::WeekdaysLabel))
-                                    .size(12.5)
-                                    .color(TEXT_SECONDARY),
-                            );
-                            let day_keys = [
-                                TextKey::Mon,
-                                TextKey::Tue,
-                                TextKey::Wed,
-                                TextKey::Thu,
-                                TextKey::Fri,
-                                TextKey::Sat,
-                                TextKey::Sun,
-                            ];
-                            ui.columns(7, |cols| {
-                                for (i, key) in day_keys.iter().enumerate() {
-                                    let on = self.hero.days_enabled[i];
-                                    let lbl = t(lang, *key);
-                                    let short: String = lbl.chars().take(1).collect();
-                                    let btn = egui::Button::new(
-                                        RichText::new(short).size(12.5).strong().color(if on {
-                                            Color32::WHITE
-                                        } else {
-                                            TEXT_SECONDARY
-                                        }),
-                                    )
-                                    .fill(if on { ACCENT_PRIMARY } else { INPUT_BG })
-                                    .stroke(Stroke::new(
-                                        1.0_f32,
-                                        if on { ACCENT_PRIMARY } else { INPUT_BORDER },
-                                    ))
-                                    .rounding(Rounding::same(CORNER_RADIUS));
-                                    if cols[i]
-                                        .add_sized([cols[i].available_width(), 28.0], btn)
-                                        .clicked()
-                                    {
-                                        self.hero.days_enabled[i] = !on;
-                                    }
-                                }
-                            });
-                        });
-
-                        ui.add_space(10.0);
-
-                        // Card 3: Exposure (EV100)
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let ev_badge = self
-                                .hero
-                                .detected_ev
-                                .map(|(lo, hi)| format!("{lo:.1} – {hi:.1} EV"));
-                            section_title(ui, t(lang, TextKey::EvFilterTitle), ev_badge.as_deref());
-
-                            if let Some(ref hist) = self.hero.ev_histogram {
-                                let lo = self.hero.min_ev.trim().parse::<f64>().unwrap_or(-100.0);
-                                let hi = self.hero.max_ev.trim().parse::<f64>().unwrap_or(100.0);
-                                draw_histogram(ui, hist, lo, hi);
-                            } else {
-                                let (bar_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 6.0),
-                                    Sense::hover(),
-                                );
-                                ui.painter().rect_filled(bar_rect, 3.0, INPUT_BG);
-                                let fill_rect = Rect::from_min_max(
-                                    Pos2::new(
-                                        bar_rect.min.x + bar_rect.width() * 0.15,
-                                        bar_rect.min.y,
-                                    ),
-                                    Pos2::new(
-                                        bar_rect.min.x + bar_rect.width() * 0.85,
-                                        bar_rect.max.y,
-                                    ),
-                                );
-                                ui.painter().rect_filled(fill_rect, 3.0, ACCENT_PRIMARY);
-                            }
-
-                            ui.columns(2, |cols| {
-                                styled_text_edit(&mut cols[0], &mut self.hero.min_ev);
-                                styled_text_edit(&mut cols[1], &mut self.hero.max_ev);
-                            });
-                        });
-
-                        ui.add_space(10.0);
-
-                        // Card 4: Quality Control
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let (mean, rec) = self.hero.sharpness_stats;
-                            let rec_badge = if rec > 0.0 {
-                                Some(format!("Rec: {rec:.1}"))
-                            } else {
-                                None
-                            };
-                            section_title(
-                                ui,
-                                t(lang, TextKey::QualityControlTitle),
-                                rec_badge.as_deref(),
-                            );
-
-                            ui.horizontal(|ui| {
-                                ui.label(t(lang, TextKey::ExcludeBlurCheckbox));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    toggle_switch(ui, &mut self.hero.exclude_blur);
-                                });
-                            });
-
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(t(lang, TextKey::SharpnessThreshold))
-                                        .size(13.0)
-                                        .color(TEXT_SECONDARY),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.hero.sharpness_threshold,
-                                        )
-                                        .margin(Margin::symmetric(8.0, 6.0))
-                                        .desired_width(80.0),
-                                    );
-                                });
-                            });
-                            if let Some(ref hist) = self.hero.sharpness_histogram {
-                                let thresh = if self.hero.exclude_blur {
-                                    self.hero
-                                        .sharpness_threshold
-                                        .trim()
-                                        .parse::<f64>()
-                                        .unwrap_or(0.0)
-                                } else {
-                                    f64::NEG_INFINITY
-                                };
-                                draw_histogram(ui, hist, thresh, f64::INFINITY);
-                            }
-                            if mean > 0.0 {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} {mean:.1} / {rec:.1}",
-                                        t(lang, TextKey::DatasetSharpnessInfo)
-                                    ))
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                                );
-                            }
-                        });
-
-                        ui.add_space(10.0);
-
-                        // Presets Card
-                        let mut apply_preset_opt: Option<FilterPreset> = None;
-                        let mut save_preset_clicked = false;
-                        let mut delete_preset_name: Option<String> = None;
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            section_title(ui, t(lang, TextKey::FilterPresets), None);
-
-                            if !self.settings.presets.is_empty() {
-                                let sel_label = self
-                                    .hero
-                                    .selected_preset
-                                    .as_deref()
-                                    .unwrap_or("--")
-                                    .to_string();
-                                ui.horizontal(|ui| {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if let Some(ref cur) = self.hero.selected_preset {
-                                            if ui
-                                                .add_sized(
-                                                    [68.0, 32.0],
-                                                    egui::Button::new(t(
-                                                        lang,
-                                                        TextKey::DeletePreset,
-                                                    )),
-                                                )
-                                                .clicked()
-                                            {
-                                                delete_preset_name = Some(cur.clone());
-                                            }
-                                        }
-                                        let combo_w = ui.available_width().max(80.0);
-                                        egui::ComboBox::from_id_salt("preset_selector")
-                                            .width(combo_w)
-                                            .selected_text(&sel_label)
-                                            .show_ui(ui, |ui| {
-                                                for preset in &self.settings.presets {
-                                                    if ui
-                                                        .selectable_label(
-                                                            self.hero.selected_preset.as_deref()
-                                                                == Some(preset.name.as_str()),
-                                                            &preset.name,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.hero.selected_preset =
-                                                            Some(preset.name.clone());
-                                                        apply_preset_opt = Some(preset.clone());
-                                                    }
-                                                }
-                                            });
-                                    });
-                                });
-                            }
-
-                            ui.horizontal(|ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add_sized(
-                                            [68.0, 32.0],
-                                            egui::Button::new(t(lang, TextKey::SavePreset)),
-                                        )
-                                        .clicked()
-                                    {
-                                        save_preset_clicked = true;
-                                    }
-                                    let edit_w = ui.available_width().max(80.0);
-                                    ui.add_sized(
-                                        [edit_w, 32.0],
-                                        egui::TextEdit::singleline(
-                                            &mut self.hero.preset_name_input,
-                                        )
-                                        .margin(Margin::symmetric(10.0, 7.0))
-                                        .vertical_align(Align::Center)
-                                        .hint_text(t(lang, TextKey::PresetNamePlaceholder)),
-                                    );
-                                });
-                            });
-                        });
-
-                        if let Some(p) = apply_preset_opt {
-                            self.hero.start_time = p.start_time;
-                            self.hero.end_time = p.end_time;
-                            self.hero.days_enabled = [false; 7];
-                            for d in p.allowed_days {
-                                if (d as usize) < 7 {
-                                    self.hero.days_enabled[d as usize] = true;
-                                }
-                            }
-                            self.hero.min_ev = format!("{}", p.min_ev);
-                            self.hero.max_ev = format!("{}", p.max_ev);
-                            self.hero.exclude_blur = p.exclude_blur;
-                            self.hero.sharpness_threshold = format!("{}", p.sharpness_threshold);
-                        }
-                        if let Some(name) = delete_preset_name {
-                            self.settings.delete_preset(&name);
-                            self.hero.selected_preset = None;
-                            self.save_settings_if_enabled();
-                        }
-                        if save_preset_clicked {
-                            if let Ok(crit) = self.build_hero_criteria() {
-                                let preset = FilterPreset {
-                                    name: self.hero.preset_name_input.clone(),
-                                    start_time: crit.start_time,
-                                    end_time: crit.end_time,
-                                    allowed_days: crit.allowed_days,
-                                    min_ev: crit.min_ev,
-                                    max_ev: crit.max_ev,
-                                    exclude_blur: crit.exclude_blur,
-                                    sharpness_threshold: crit.sharpness_threshold,
-                                };
-                                if self.settings.upsert_preset(preset).is_ok() {
-                                    self.hero.selected_preset =
-                                        Some(self.hero.preset_name_input.trim().to_string());
-                                    self.hero.preset_name_input.clear();
-                                    self.save_settings_if_enabled();
-                                }
-                            }
-                        }
-
-                        ui.add_space(10.0);
-
-                        // Card 5: Bottom Action & Progress Card
-                        card_frame().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if self.hero.busy {
-                                if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon.as_ref())
-                                {
-                                    self.hero.cancel_flag.store(true, Ordering::Relaxed);
-                                    self.hero.status_text =
-                                        t(lang, TextKey::Cancelling).to_string();
-                                }
-                            } else if primary_button(
-                                ui,
-                                t(lang, TextKey::ApplyFilters),
                                 filter_icon.as_ref(),
-                                true,
-                            ) {
-                                self.apply_hero_filters();
-                            }
-
-                            ui.add(
-                                egui::ProgressBar::new(self.hero.progress)
-                                    .desired_height(6.0)
-                                    .fill(ACCENT_PRIMARY),
+                                cancel_icon.as_ref(),
                             );
-                            let status = if self.hero.status_text.is_empty() {
-                                t(lang, TextKey::Ready)
-                            } else {
-                                &self.hero.status_text
-                            };
-                            ui.label(RichText::new(status).size(12.5).color(TEXT_SECONDARY));
-                            if let Some(ref err) = self.hero.error_text {
-                                ui.colored_label(DANGER_PRIMARY, err);
-                            }
                         });
-                    });
-            });
+                });
+        }
 
-        // Right Workspace: floating top bar + full-height gallery/empty card + docked pagination
+        // Right Workspace: optional compact filter drawer + floating summary bar + gallery + pagination
         egui::CentralPanel::default()
             .frame(transparent_panel_frame().inner_margin(Margin {
-                left: 9.0,
-                right: 18.0,
+                left: if compact_sidebar { 16.0 } else { 9.0 },
+                right: 16.0,
                 top: 4.0,
                 bottom: 16.0,
             }))
             .show(ctx, |ui| {
-                card_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{}", self.hero.total_filtered))
-                                .size(16.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "/ {} {}",
-                                self.hero.total_indexed,
-                                t(lang, TextKey::ShowingCount)
-                            ))
-                            .size(14.0)
-                            .color(TEXT_SECONDARY),
-                        );
-
-                        if self.hero.excluded_count > 0 {
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "({} {})",
-                                    self.hero.excluded_count,
-                                    t(lang, TextKey::ExcludedLabel)
-                                ))
-                                .size(13.0)
-                                .color(DANGER_PRIMARY),
-                            );
-                            if ui.button(t(lang, TextKey::ResetExclusions)).clicked() {
-                                if let Some(ref dir) = self.hero.source_dir {
-                                    if let Ok(engine) = HeroSelectEngine::new(dir) {
-                                        let _ = engine.reset_all_exclusions();
-                                        self.hero.excluded_count = 0;
-                                        self.load_hero_page();
-                                    }
-                                }
-                            }
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let can_copy = !self.hero.busy
-                                && self.hero.total_filtered > 0
-                                && self.hero.dest_dir.is_some();
-                            if success_button(
-                                ui,
-                                t(lang, TextKey::CopyFilteredPhotos),
-                                copy_icon.as_ref(),
-                                can_copy,
-                            ) {
-                                self.start_hero_copy();
-                            }
-
-                            ui.add_space(8.0);
-                            let can_send = !self.hero.busy && self.hero.total_filtered > 0;
-                            ui.add_enabled_ui(can_send, |ui| {
-                                ui.menu_button(
-                                    RichText::new(t(lang, TextKey::SendTo))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                    |ui| {
-                                        if ui.button(t(lang, TextKey::TabTimeStamper)).clicked() {
-                                            self.send_hero_to_time_stamper();
-                                            ui.close_menu();
-                                        }
-                                        if ui.button(t(lang, TextKey::TabSequenceBuilder)).clicked()
-                                        {
-                                            self.send_hero_to_sequence_builder();
-                                            ui.close_menu();
-                                        }
-                                        if ui.button(t(lang, TextKey::TabQuickTimelapse)).clicked()
-                                        {
-                                            self.send_hero_to_quick_timelapse();
-                                            ui.close_menu();
-                                        }
-                                    },
+                if compact_sidebar {
+                    let arrow = if self.compact_filters_open {
+                        "▴"
+                    } else {
+                        "▾"
+                    };
+                    let toggle_lbl = format!("{} {arrow}", t(lang, TextKey::ToggleFilters));
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(toggle_lbl)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .fill(CARD_BG)
+                            .stroke(Stroke::new(1.0_f32, CARD_BORDER))
+                            .rounding(Rounding::same(CORNER_RADIUS))
+                            .min_size(Vec2::new(ui.available_width(), 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.compact_filters_open = !self.compact_filters_open;
+                    }
+                    ui.add_space(8.0);
+                    if self.compact_filters_open {
+                        let drawer_max_h = (screen_rect.height() * 0.45).max(180.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("hero_compact_filters_scroll")
+                            .max_height(drawer_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let content_w = (ui.available_width() - 14.0).max(220.0);
+                                ui.set_max_width(content_w);
+                                ui.set_width(content_w);
+                                self.render_hero_filter_cards(
+                                    ui,
+                                    folder_icon.as_ref(),
+                                    filter_icon.as_ref(),
+                                    cancel_icon.as_ref(),
                                 );
                             });
-                        });
-                    });
-                });
+                        ui.add_space(10.0);
+                    }
+                }
 
+                let compact_summary = ui.available_width() < COMPACT_SUMMARY_BREAKPOINT;
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if compact_summary {
+                        ui.horizontal_wrapped(|ui| {
+                            self.render_hero_summary_counts(ui, lang);
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            self.render_hero_summary_actions(ui, lang, copy_icon.as_ref());
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            self.render_hero_summary_counts(ui, lang);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                self.render_hero_summary_actions(ui, lang, copy_icon.as_ref());
+                            });
+                        });
+                    }
+                });
                 ui.add_space(12.0);
 
                 let total_pages = (self.hero.total_filtered.div_ceil(self.hero.page_size)).max(1);
@@ -1977,12 +1722,11 @@ impl HerolapseApp {
                         |ui| {
                             let spacing = 14.0_f32;
                             let scrollbar_gutter = 14.0_f32;
-                            let usable_w = (gallery_w - scrollbar_gutter).max(240.0);
-                            let cols =
-                                ((usable_w / 320.0).floor() as usize).clamp(HERO_GRID_COLS, 5);
+                            let usable_w = (gallery_w - scrollbar_gutter).max(180.0);
+                            let cols = compute_gallery_columns(usable_w);
                             let card_w = ((usable_w - spacing * (cols as f32 - 1.0)) / cols as f32)
-                                .max(160.0);
-                            let img_w = (card_w - 16.0).max(120.0);
+                                .max(140.0);
+                            let img_w = (card_w - 16.0).max(100.0);
 
                             let mut clicked_photo: Option<usize> = None;
                             let gallery_rect = ui.available_rect_before_wrap();
@@ -2094,6 +1838,444 @@ impl HerolapseApp {
             });
 
         self.render_lightbox_modal(ctx);
+    }
+
+    fn render_hero_summary_counts(&mut self, ui: &mut egui::Ui, lang: Language) {
+        ui.label(
+            RichText::new(format!("{}", self.hero.total_filtered))
+                .size(16.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.label(
+            RichText::new(format!(
+                "/ {} {}",
+                self.hero.total_indexed,
+                t(lang, TextKey::ShowingCount)
+            ))
+            .size(14.0)
+            .color(TEXT_SECONDARY),
+        );
+
+        if self.hero.excluded_count > 0 {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!(
+                    "({} {})",
+                    self.hero.excluded_count,
+                    t(lang, TextKey::ExcludedLabel)
+                ))
+                .size(13.0)
+                .color(DANGER_PRIMARY),
+            );
+            if ui.button(t(lang, TextKey::ResetExclusions)).clicked() {
+                if let Some(ref dir) = self.hero.source_dir {
+                    if let Ok(engine) = HeroSelectEngine::new(dir) {
+                        let _ = engine.reset_all_exclusions();
+                        self.hero.excluded_count = 0;
+                        self.load_hero_page();
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_hero_summary_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Language,
+        copy_icon: Option<&TextureHandle>,
+    ) {
+        let can_copy =
+            !self.hero.busy && self.hero.total_filtered > 0 && self.hero.dest_dir.is_some();
+        if success_button(
+            ui,
+            t(lang, TextKey::CopyFilteredPhotos),
+            copy_icon,
+            can_copy,
+        ) {
+            self.start_hero_copy();
+        }
+
+        ui.add_space(8.0);
+        let can_send = !self.hero.busy && self.hero.total_filtered > 0;
+        ui.add_enabled_ui(can_send, |ui| {
+            ui.menu_button(
+                RichText::new(t(lang, TextKey::SendTo))
+                    .size(13.5)
+                    .strong()
+                    .color(Color32::WHITE),
+                |ui| {
+                    if ui.button(t(lang, TextKey::TabTimeStamper)).clicked() {
+                        self.send_hero_to_time_stamper();
+                        ui.close_menu();
+                    }
+                    if ui.button(t(lang, TextKey::TabSequenceBuilder)).clicked() {
+                        self.send_hero_to_sequence_builder();
+                        ui.close_menu();
+                    }
+                    if ui.button(t(lang, TextKey::TabQuickTimelapse)).clicked() {
+                        self.send_hero_to_quick_timelapse();
+                        ui.close_menu();
+                    }
+                },
+            );
+        });
+    }
+
+    fn render_hero_filter_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        folder_icon: Option<&TextureHandle>,
+        filter_icon: Option<&TextureHandle>,
+        cancel_icon: Option<&TextureHandle>,
+    ) {
+        let lang = self.language;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, t(lang, TextKey::FilterConfigTitle), None);
+
+            if folder_picker_button(
+                ui,
+                t(lang, TextKey::SelectSource),
+                self.hero.source_dir.as_ref(),
+                t(lang, TextKey::NoFolderSelected),
+                folder_icon,
+                !self.hero.busy,
+            ) {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.start_hero_scan(dir);
+                }
+            }
+
+            if folder_picker_button(
+                ui,
+                t(lang, TextKey::SelectDestination),
+                self.hero.dest_dir.as_ref(),
+                t(lang, TextKey::NoFolderSelected),
+                folder_icon,
+                true,
+            ) {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.hero.dest_dir = Some(dir);
+                }
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(t(lang, TextKey::FastNasMode))
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    toggle_switch(ui, &mut self.hero.fast_nas_mode);
+                });
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // Card 2: Schedule
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, t(lang, TextKey::DateRangeLabel), None);
+
+            ui.columns(2, |cols| {
+                styled_text_edit(&mut cols[0], &mut self.hero.start_date);
+                styled_text_edit(&mut cols[1], &mut self.hero.end_date);
+            });
+
+            ui.label(
+                RichText::new(t(lang, TextKey::TimeRangeLabel))
+                    .size(12.5)
+                    .color(TEXT_SECONDARY),
+            );
+            ui.columns(2, |cols| {
+                styled_text_edit(&mut cols[0], &mut self.hero.start_time);
+                styled_text_edit(&mut cols[1], &mut self.hero.end_time);
+            });
+
+            ui.label(
+                RichText::new(t(lang, TextKey::WeekdaysLabel))
+                    .size(12.5)
+                    .color(TEXT_SECONDARY),
+            );
+            let day_keys = [
+                TextKey::Mon,
+                TextKey::Tue,
+                TextKey::Wed,
+                TextKey::Thu,
+                TextKey::Fri,
+                TextKey::Sat,
+                TextKey::Sun,
+            ];
+            ui.columns(7, |cols| {
+                for (i, key) in day_keys.iter().enumerate() {
+                    let on = self.hero.days_enabled[i];
+                    let lbl = t(lang, *key);
+                    let short: String = lbl.chars().take(1).collect();
+                    let btn =
+                        egui::Button::new(RichText::new(short).size(12.5).strong().color(if on {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        }))
+                        .fill(if on { ACCENT_PRIMARY } else { INPUT_BG })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if on { ACCENT_PRIMARY } else { INPUT_BORDER },
+                        ))
+                        .rounding(Rounding::same(CORNER_RADIUS));
+                    if cols[i]
+                        .add_sized([cols[i].available_width(), 28.0], btn)
+                        .clicked()
+                    {
+                        self.hero.days_enabled[i] = !on;
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // Card 3: Exposure (EV100)
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let ev_badge = self
+                .hero
+                .detected_ev
+                .map(|(lo, hi)| format!("{lo:.1} – {hi:.1} EV"));
+            section_title(ui, t(lang, TextKey::EvFilterTitle), ev_badge.as_deref());
+
+            if let Some(ref hist) = self.hero.ev_histogram {
+                let lo = self.hero.min_ev.trim().parse::<f64>().unwrap_or(-100.0);
+                let hi = self.hero.max_ev.trim().parse::<f64>().unwrap_or(100.0);
+                draw_histogram(ui, hist, lo, hi);
+            } else {
+                let (bar_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+                ui.painter().rect_filled(bar_rect, 3.0, INPUT_BG);
+                let fill_rect = Rect::from_min_max(
+                    Pos2::new(bar_rect.min.x + bar_rect.width() * 0.15, bar_rect.min.y),
+                    Pos2::new(bar_rect.min.x + bar_rect.width() * 0.85, bar_rect.max.y),
+                );
+                ui.painter().rect_filled(fill_rect, 3.0, ACCENT_PRIMARY);
+            }
+
+            ui.columns(2, |cols| {
+                styled_text_edit(&mut cols[0], &mut self.hero.min_ev);
+                styled_text_edit(&mut cols[1], &mut self.hero.max_ev);
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // Card 4: Quality Control
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (mean, rec) = self.hero.sharpness_stats;
+            let rec_badge = if rec > 0.0 {
+                Some(format!("Rec: {rec:.1}"))
+            } else {
+                None
+            };
+            section_title(
+                ui,
+                t(lang, TextKey::QualityControlTitle),
+                rec_badge.as_deref(),
+            );
+
+            ui.horizontal(|ui| {
+                ui.label(t(lang, TextKey::ExcludeBlurCheckbox));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    toggle_switch(ui, &mut self.hero.exclude_blur);
+                });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(t(lang, TextKey::SharpnessThreshold))
+                        .size(13.0)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.hero.sharpness_threshold)
+                            .margin(Margin::symmetric(8.0, 6.0))
+                            .desired_width(80.0),
+                    );
+                });
+            });
+            if let Some(ref hist) = self.hero.sharpness_histogram {
+                let thresh = if self.hero.exclude_blur {
+                    self.hero
+                        .sharpness_threshold
+                        .trim()
+                        .parse::<f64>()
+                        .unwrap_or(0.0)
+                } else {
+                    f64::NEG_INFINITY
+                };
+                draw_histogram(ui, hist, thresh, f64::INFINITY);
+            }
+            if mean > 0.0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{} {mean:.1} / {rec:.1}",
+                        t(lang, TextKey::DatasetSharpnessInfo)
+                    ))
+                    .size(12.0)
+                    .color(TEXT_MUTED),
+                );
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // Presets Card
+        let mut apply_preset_opt: Option<FilterPreset> = None;
+        let mut save_preset_clicked = false;
+        let mut delete_preset_name: Option<String> = None;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, t(lang, TextKey::FilterPresets), None);
+
+            if !self.settings.presets.is_empty() {
+                let sel_label = self
+                    .hero
+                    .selected_preset
+                    .as_deref()
+                    .unwrap_or("--")
+                    .to_string();
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(ref cur) = self.hero.selected_preset {
+                            if ui
+                                .add_sized(
+                                    [68.0, 32.0],
+                                    egui::Button::new(t(lang, TextKey::DeletePreset)),
+                                )
+                                .clicked()
+                            {
+                                delete_preset_name = Some(cur.clone());
+                            }
+                        }
+                        let combo_w = ui.available_width().max(80.0);
+                        egui::ComboBox::from_id_salt("preset_selector")
+                            .width(combo_w)
+                            .selected_text(&sel_label)
+                            .show_ui(ui, |ui| {
+                                for preset in &self.settings.presets {
+                                    if ui
+                                        .selectable_label(
+                                            self.hero.selected_preset.as_deref()
+                                                == Some(preset.name.as_str()),
+                                            &preset.name,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.hero.selected_preset = Some(preset.name.clone());
+                                        apply_preset_opt = Some(preset.clone());
+                                    }
+                                }
+                            });
+                    });
+                });
+            }
+
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_sized(
+                            [68.0, 32.0],
+                            egui::Button::new(t(lang, TextKey::SavePreset)),
+                        )
+                        .clicked()
+                    {
+                        save_preset_clicked = true;
+                    }
+                    let edit_w = ui.available_width().max(80.0);
+                    ui.add_sized(
+                        [edit_w, 32.0],
+                        egui::TextEdit::singleline(&mut self.hero.preset_name_input)
+                            .margin(Margin::symmetric(10.0, 7.0))
+                            .vertical_align(Align::Center)
+                            .hint_text(t(lang, TextKey::PresetNamePlaceholder)),
+                    );
+                });
+            });
+        });
+
+        if let Some(p) = apply_preset_opt {
+            self.hero.start_time = p.start_time;
+            self.hero.end_time = p.end_time;
+            self.hero.days_enabled = [false; 7];
+            for d in p.allowed_days {
+                if (d as usize) < 7 {
+                    self.hero.days_enabled[d as usize] = true;
+                }
+            }
+            self.hero.min_ev = format!("{}", p.min_ev);
+            self.hero.max_ev = format!("{}", p.max_ev);
+            self.hero.exclude_blur = p.exclude_blur;
+            self.hero.sharpness_threshold = format!("{}", p.sharpness_threshold);
+        }
+        if let Some(name) = delete_preset_name {
+            self.settings.delete_preset(&name);
+            self.hero.selected_preset = None;
+            self.save_settings_if_enabled();
+        }
+        if save_preset_clicked {
+            if let Ok(crit) = self.build_hero_criteria() {
+                let preset = FilterPreset {
+                    name: self.hero.preset_name_input.clone(),
+                    start_time: crit.start_time,
+                    end_time: crit.end_time,
+                    allowed_days: crit.allowed_days,
+                    min_ev: crit.min_ev,
+                    max_ev: crit.max_ev,
+                    exclude_blur: crit.exclude_blur,
+                    sharpness_threshold: crit.sharpness_threshold,
+                };
+                if self.settings.upsert_preset(preset).is_ok() {
+                    self.hero.selected_preset =
+                        Some(self.hero.preset_name_input.trim().to_string());
+                    self.hero.preset_name_input.clear();
+                    self.save_settings_if_enabled();
+                }
+            }
+        }
+
+        ui.add_space(10.0);
+
+        // Card 5: Bottom Action & Progress Card
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if self.hero.busy {
+                if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon) {
+                    self.hero.cancel_flag.store(true, Ordering::Relaxed);
+                    self.hero.status_text = t(lang, TextKey::Cancelling).to_string();
+                }
+            } else if primary_button(ui, t(lang, TextKey::ApplyFilters), filter_icon, true) {
+                self.apply_hero_filters();
+            }
+
+            ui.add(
+                egui::ProgressBar::new(self.hero.progress)
+                    .desired_height(6.0)
+                    .fill(ACCENT_PRIMARY),
+            );
+            let status = if self.hero.status_text.is_empty() {
+                t(lang, TextKey::Ready)
+            } else {
+                &self.hero.status_text
+            };
+            ui.label(RichText::new(status).size(12.5).color(TEXT_SECONDARY));
+            if let Some(ref err) = self.hero.error_text {
+                ui.colored_label(DANGER_PRIMARY, err);
+            }
+        });
     }
 
     fn render_lightbox_modal(&mut self, ctx: &egui::Context) {
@@ -2285,6 +2467,100 @@ impl HerolapseApp {
             });
     }
 
+    fn render_stamper_config_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        folder_icon: Option<&TextureHandle>,
+        play_icon: Option<&TextureHandle>,
+        cancel_icon: Option<&TextureHandle>,
+    ) {
+        let lang = self.language;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            section_title(ui, t(lang, TextKey::TimeStamperTitle), None);
+
+            if folder_picker_button(
+                ui,
+                t(lang, TextKey::SelectInputFolder),
+                self.stamper.input_dir.as_ref(),
+                t(lang, TextKey::NoFolderSelected),
+                folder_icon,
+                !self.stamper.busy,
+            ) {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.load_stamper_preview(&dir);
+                    self.stamper.input_dir = Some(dir);
+                    self.stamper.filtered_files = None;
+                }
+            }
+
+            if let Some(count) = self.stamper.filtered_files.as_ref().map(Vec::len) {
+                if filtered_selection_banner(ui, lang, count) {
+                    self.stamper.filtered_files = None;
+                }
+            }
+
+            if folder_picker_button(
+                ui,
+                t(lang, TextKey::SelectOutputFolder),
+                self.stamper.output_dir.as_ref(),
+                t(lang, TextKey::NoFolderSelected),
+                folder_icon,
+                !self.stamper.busy,
+            ) {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.stamper.output_dir = Some(dir);
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let pos_badge = format!(
+                "X: {:.0}%  Y: {:.0}%",
+                self.stamper.x_pct * 100.0,
+                self.stamper.y_pct * 100.0
+            );
+            section_title(ui, t(lang, TextKey::PositionLabel), Some(&pos_badge));
+            ui.label(
+                RichText::new(t(lang, TextKey::DragHint))
+                    .size(13.0)
+                    .color(TEXT_SECONDARY),
+            );
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if self.stamper.busy {
+                if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon) {
+                    self.stamper.cancel_flag.store(true, Ordering::Relaxed);
+                    self.stamper.status_text = t(lang, TextKey::Cancelling).to_string();
+                }
+            } else if primary_button(ui, t(lang, TextKey::StartWatermark), play_icon, true) {
+                self.start_time_stamper();
+            }
+
+            ui.add(
+                egui::ProgressBar::new(self.stamper.progress)
+                    .desired_height(6.0)
+                    .fill(ACCENT_PRIMARY),
+            );
+            let status = if self.stamper.status_text.is_empty() {
+                t(lang, TextKey::Ready)
+            } else {
+                &self.stamper.status_text
+            };
+            ui.label(RichText::new(status).size(12.5).color(TEXT_SECONDARY));
+            if let Some(ref err) = self.stamper.error_text {
+                ui.colored_label(DANGER_PRIMARY, err);
+            }
+        });
+    }
+
     fn render_time_stamper_tab(&mut self, ctx: &egui::Context) {
         let lang = self.language;
         let folder_icon = self.icons.get(ctx, IconKind::Folder, false);
@@ -2298,116 +2574,83 @@ impl HerolapseApp {
             self.stamper.preview_dirty = false;
         }
 
-        egui::SidePanel::left("stamper_left")
-            .exact_width(350.0)
-            .resizable(false)
-            .frame(transparent_panel_frame().inner_margin(Margin {
-                left: 18.0,
-                right: 9.0,
-                top: 4.0,
-                bottom: 16.0,
-            }))
-            .show_separator_line(false)
-            .show(ctx, |ui| {
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    section_title(ui, t(lang, TextKey::TimeStamperTitle), None);
+        let screen_rect = ctx.screen_rect();
+        let compact_sidebar = is_compact_sidebar(screen_rect.width());
 
-                    if folder_picker_button(
+        if !compact_sidebar {
+            egui::SidePanel::left("stamper_left")
+                .exact_width(350.0)
+                .resizable(false)
+                .frame(transparent_panel_frame().inner_margin(Margin {
+                    left: 18.0,
+                    right: 9.0,
+                    top: 4.0,
+                    bottom: 16.0,
+                }))
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    self.render_stamper_config_cards(
                         ui,
-                        t(lang, TextKey::SelectInputFolder),
-                        self.stamper.input_dir.as_ref(),
-                        t(lang, TextKey::NoFolderSelected),
                         folder_icon.as_ref(),
-                        !self.stamper.busy,
-                    ) {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            self.load_stamper_preview(&dir);
-                            self.stamper.input_dir = Some(dir);
-                            self.stamper.filtered_files = None;
-                        }
-                    }
-
-                    if let Some(count) = self.stamper.filtered_files.as_ref().map(Vec::len) {
-                        if filtered_selection_banner(ui, lang, count) {
-                            self.stamper.filtered_files = None;
-                        }
-                    }
-
-                    if folder_picker_button(
-                        ui,
-                        t(lang, TextKey::SelectOutputFolder),
-                        self.stamper.output_dir.as_ref(),
-                        t(lang, TextKey::NoFolderSelected),
-                        folder_icon.as_ref(),
-                        !self.stamper.busy,
-                    ) {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            self.stamper.output_dir = Some(dir);
-                        }
-                    }
-                });
-
-                ui.add_space(10.0);
-
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let pos_badge = format!(
-                        "X: {:.0}%  Y: {:.0}%",
-                        self.stamper.x_pct * 100.0,
-                        self.stamper.y_pct * 100.0
-                    );
-                    section_title(ui, t(lang, TextKey::PositionLabel), Some(&pos_badge));
-                    ui.label(
-                        RichText::new(t(lang, TextKey::DragHint))
-                            .size(13.0)
-                            .color(TEXT_SECONDARY),
-                    );
-                });
-
-                ui.add_space(10.0);
-
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if self.stamper.busy {
-                        if danger_button(ui, t(lang, TextKey::Cancel), cancel_icon.as_ref()) {
-                            self.stamper.cancel_flag.store(true, Ordering::Relaxed);
-                            self.stamper.status_text = t(lang, TextKey::Cancelling).to_string();
-                        }
-                    } else if primary_button(
-                        ui,
-                        t(lang, TextKey::StartWatermark),
                         play_icon.as_ref(),
-                        true,
-                    ) {
-                        self.start_time_stamper();
-                    }
-
-                    ui.add(
-                        egui::ProgressBar::new(self.stamper.progress)
-                            .desired_height(6.0)
-                            .fill(ACCENT_PRIMARY),
+                        cancel_icon.as_ref(),
                     );
-                    let status = if self.stamper.status_text.is_empty() {
-                        t(lang, TextKey::Ready)
-                    } else {
-                        &self.stamper.status_text
-                    };
-                    ui.label(RichText::new(status).size(12.5).color(TEXT_SECONDARY));
-                    if let Some(ref err) = self.stamper.error_text {
-                        ui.colored_label(DANGER_PRIMARY, err);
-                    }
                 });
-            });
+        }
 
         egui::CentralPanel::default()
             .frame(transparent_panel_frame().inner_margin(Margin {
-                left: 9.0,
-                right: 18.0,
+                left: if compact_sidebar { 16.0 } else { 9.0 },
+                right: 16.0,
                 top: 4.0,
                 bottom: 16.0,
             }))
             .show(ctx, |ui| {
+                if compact_sidebar {
+                    let arrow = if self.compact_filters_open {
+                        "▴"
+                    } else {
+                        "▾"
+                    };
+                    let toggle_lbl = format!("{} {arrow}", t(lang, TextKey::ToggleFilters));
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(toggle_lbl)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .fill(CARD_BG)
+                            .stroke(Stroke::new(1.0_f32, CARD_BORDER))
+                            .rounding(Rounding::same(CORNER_RADIUS))
+                            .min_size(Vec2::new(ui.available_width(), 34.0)),
+                        )
+                        .clicked()
+                    {
+                        self.compact_filters_open = !self.compact_filters_open;
+                    }
+                    ui.add_space(8.0);
+                    if self.compact_filters_open {
+                        let drawer_max_h = (screen_rect.height() * 0.45).max(180.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("stamper_compact_filters_scroll")
+                            .max_height(drawer_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let content_w = (ui.available_width() - 14.0).max(220.0);
+                                ui.set_max_width(content_w);
+                                ui.set_width(content_w);
+                                self.render_stamper_config_cards(
+                                    ui,
+                                    folder_icon.as_ref(),
+                                    play_icon.as_ref(),
+                                    cancel_icon.as_ref(),
+                                );
+                            });
+                        ui.add_space(10.0);
+                    }
+                }
                 card_frame().show(ui, |ui| {
                     ui.centered_and_justified(|ui| {
                         let avail = ui.available_size();

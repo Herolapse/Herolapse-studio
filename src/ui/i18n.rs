@@ -61,6 +61,7 @@ pub enum TextKey {
     SendTo,
     UsingFilteredSelection,
     ClearSelection,
+    ToggleFilters,
     TimeStamperTitle,
     SelectInputFolder,
     SelectOutputFolder,
@@ -144,6 +145,7 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::SendTo,
     TextKey::UsingFilteredSelection,
     TextKey::ClearSelection,
+    TextKey::ToggleFilters,
     TextKey::TimeStamperTitle,
     TextKey::SelectInputFolder,
     TextKey::SelectOutputFolder,
@@ -329,6 +331,9 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
 
         (Language::En, TextKey::ClearSelection) => "Clear",
         (Language::It, TextKey::ClearSelection) => "Rimuovi",
+
+        (Language::En, TextKey::ToggleFilters) => "Filters",
+        (Language::It, TextKey::ToggleFilters) => "Filtri",
 
         (Language::En, TextKey::TimeStamperTitle) => "Burn EXIF timestamps onto photos",
         (Language::It, TextKey::TimeStamperTitle) => "Aggiungi timestamp EXIF sulle foto",

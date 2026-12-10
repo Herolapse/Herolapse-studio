@@ -1,7 +1,7 @@
 ---
 id: SPEC-015
 title: "Responsive Layout and Compact Viewport Breakpoints"
-status: approved
+status: completed
 depends_on:
   - SPEC-007
   - SPEC-008
@@ -9,9 +9,11 @@ depends_on:
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/ui_responsive_layout.rs
 ---
+
 
 
 
