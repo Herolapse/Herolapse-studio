@@ -1,15 +1,17 @@
 ---
 id: SPEC-009
 title: "High-Throughput 3-Stage Indexing Pipeline & JPEG DCT Scaling"
-status: approved
+status: completed
 depends_on:
   - SPEC-002
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/indexer_pipeline_dct.rs
 ---
+
 
 
 # SPEC-009: High-Throughput 3-Stage Indexing Pipeline & JPEG DCT Scaling

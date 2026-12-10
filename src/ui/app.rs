@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::Instant;
 
 use egui::{
     Align, Color32, ColorImage, Frame, ImageSource, Layout, Margin, Pos2, Rect, RichText, Rounding,
@@ -12,7 +13,7 @@ use egui::{
 use crate::core::hero_select::{
     CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine,
 };
-use crate::core::indexer::{PhotoIndexer, ScanReport};
+use crate::core::indexer::{format_scan_throughput, PhotoIndexer, ScanReport};
 use crate::core::quick_timelapse::{render_timelapse, TimelapseConfig, TimelapseReport};
 use crate::core::sequence_builder::{build_sequence, SequenceMode, SequencePhase, SequenceReport};
 use crate::core::time_stamper::{stamp_directory, StampReport, WatermarkConfig, WatermarkPosition};
@@ -158,6 +159,7 @@ struct HeroSelectTabState {
     textures_dirty: bool,
     progress: f32,
     status_text: String,
+    scan_started_at: Option<Instant>,
     error_text: Option<String>,
     busy: bool,
     cancel_flag: Arc<AtomicBool>,
@@ -190,6 +192,7 @@ impl Default for HeroSelectTabState {
             textures_dirty: false,
             progress: 0.0,
             status_text: String::new(),
+            scan_started_at: None,
             error_text: None,
             busy: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -401,6 +404,7 @@ impl HerolapseApp {
         self.hero.source_dir = Some(dir.clone());
         self.hero.error_text = None;
         self.hero.progress = 0.0;
+        self.hero.scan_started_at = Some(Instant::now());
         self.hero.busy = true;
         self.hero.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.hero.cancel_flag);
@@ -520,6 +524,7 @@ impl HerolapseApp {
 
         self.hero.error_text = None;
         self.hero.progress = 0.0;
+        self.hero.scan_started_at = Some(Instant::now());
         self.hero.busy = true;
         self.hero.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.hero.cancel_flag);
@@ -770,8 +775,22 @@ impl HerolapseApp {
                         } else {
                             0.0
                         };
-                        self.hero.status_text =
-                            format!("{}: {done}/{total}", t(lang, TextKey::Scanning));
+                        let extra = self
+                            .hero
+                            .scan_started_at
+                            .map(|t0| {
+                                format_scan_throughput(
+                                    done,
+                                    total.saturating_sub(done),
+                                    t0.elapsed().as_secs_f64(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        self.hero.status_text = if extra.is_empty() {
+                            format!("{}: {done}/{total}", t(lang, TextKey::Scanning))
+                        } else {
+                            format!("{}: {done}/{total} ({extra})", t(lang, TextKey::Scanning))
+                        };
                     }
                     HeroWorkerMsg::ScanDone { report, stats } => {
                         self.hero.total_indexed = report.total_files;

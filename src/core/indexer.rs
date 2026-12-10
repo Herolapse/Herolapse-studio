@@ -1,9 +1,10 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
 use std::thread;
 
 use chrono::{DateTime, Local, NaiveDateTime};
@@ -11,8 +12,6 @@ use exif::{In, Reader as ExifReader, Tag, Value};
 use fast_image_resize::images::Image as FirImage;
 use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::jpeg::JpegEncoder;
-use image::{DynamicImage, ImageReader};
-use rayon::prelude::*;
 use rusqlite::{params, Connection};
 
 use crate::error::{AppError, Result};
@@ -20,11 +19,31 @@ use crate::error::{AppError, Result};
 pub const CACHE_DB_NAME: &str = "herolapse_studio_cache.db";
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tiff", "bmp"];
 
-const BATCH_SIZE: usize = 200;
-const CHANNEL_BOUND: usize = 256;
+const DB_CHANNEL_BOUND: usize = 256;
 const THUMB_HEIGHT: u32 = 300;
 const THUMB_JPEG_QUALITY: u8 = 75;
 const SHARPNESS_MAX_DIM: f64 = 500.0;
+
+thread_local! {
+    static TL_RESIZER: RefCell<Resizer> = RefCell::new(Resizer::new());
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanOptions {
+    pub io_workers: usize,
+    pub io_queue_bound: usize,
+    pub db_batch_size: usize,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            io_workers: 4,
+            io_queue_bound: 64,
+            db_batch_size: 500,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhotoRecord {
@@ -44,6 +63,12 @@ pub struct ScanReport {
     pub newly_indexed: usize,
     pub skipped_cached: usize,
     pub cancelled: bool,
+}
+
+struct RawPhoto {
+    filename: String,
+    bytes: Option<Vec<u8>>,
+    mtime: String,
 }
 
 pub struct PhotoIndexer {
@@ -101,7 +126,6 @@ impl PhotoIndexer {
         )
         .map_err(|e| AppError::InvalidInput(format!("SQLite schema error: {e}")))?;
 
-        // Migrate legacy tables missing the thumbnail column
         let mut has_thumbnail = false;
         {
             let mut stmt = conn
@@ -140,6 +164,24 @@ impl PhotoIndexer {
     where
         F: Fn(usize, usize) + Send + Sync,
     {
+        self.scan_directory_with_options(&ScanOptions::default(), progress_cb, cancel_flag)
+    }
+
+    pub fn scan_directory_with_options<F>(
+        &self,
+        options: &ScanOptions,
+        progress_cb: F,
+        cancel_flag: &AtomicBool,
+    ) -> Result<ScanReport>
+    where
+        F: Fn(usize, usize) + Send + Sync,
+    {
+        if options.io_workers == 0 || options.io_queue_bound == 0 || options.db_batch_size == 0 {
+            return Err(AppError::InvalidInput(
+                "ScanOptions io_workers, io_queue_bound, and db_batch_size must all be >= 1".into(),
+            ));
+        }
+
         let all_files = discover_supported_images(&self.source_dir)?;
         let total_files = all_files.len();
 
@@ -182,24 +224,35 @@ impl PhotoIndexer {
             });
         }
 
-        let db_path = self.db_path.clone();
-        let source_dir = self.source_dir.clone();
-        let (tx, rx) = mpsc::sync_channel::<PhotoRecord>(CHANNEL_BOUND);
+        let db_path = &self.db_path;
+        let source_dir = &self.source_dir;
+        let batch_size = options.db_batch_size;
+        let io_workers = options.io_workers.min(to_scan.len()).max(1);
+        let cpu_workers = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(to_scan.len())
+            .max(1);
 
-        // Single dedicated SQLite writer thread + parallel rayon producers via thread::scope
-        let mut newly_indexed = 0usize;
-        let writer_result: Result<usize> = thread::scope(|scope| {
+        let (io_tx, io_rx) = mpsc::sync_channel::<RawPhoto>(options.io_queue_bound);
+        let io_rx_shared = Mutex::new(io_rx);
+        let (db_tx, db_rx) = mpsc::sync_channel::<PhotoRecord>(DB_CHANNEL_BOUND);
+        let next_idx = AtomicUsize::new(0);
+
+        let newly_indexed: usize = thread::scope(|scope| -> Result<usize> {
             let progress_ref = &progress_cb;
+
+            // Stage 3: Dedicated SQLite WAL Writer
             let writer_handle = scope.spawn(move || -> Result<usize> {
-                let mut conn = open_cache_connection(&db_path)?;
-                let mut batch: Vec<PhotoRecord> = Vec::with_capacity(BATCH_SIZE);
+                let mut conn = open_cache_connection(db_path)?;
+                let mut batch: Vec<PhotoRecord> = Vec::with_capacity(batch_size);
                 let mut written = 0usize;
 
-                while let Ok(rec) = rx.recv() {
+                while let Ok(rec) = db_rx.recv() {
                     batch.push(rec);
                     written += 1;
 
-                    if batch.len() >= BATCH_SIZE {
+                    if batch.len() >= batch_size {
                         flush_batch(&mut conn, &batch)?;
                         batch.clear();
                     }
@@ -217,22 +270,78 @@ impl PhotoIndexer {
                 Ok(written)
             });
 
-            to_scan.par_iter().for_each_with(tx, |sender, filename| {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    return;
-                }
-                let record = extract_photo_record(&source_dir, filename);
-                let _ = sender.send(record);
-            });
+            // Stage 2: CPU Decode / EXIF / Sharpness / Thumbnail Workers
+            let mut cpu_handles = Vec::with_capacity(cpu_workers);
+            for _ in 0..cpu_workers {
+                let tx = db_tx.clone();
+                let rx_ref = &io_rx_shared;
+                cpu_handles.push(scope.spawn(move || loop {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let item = {
+                        let guard = rx_ref.lock().unwrap();
+                        guard.recv().ok()
+                    };
+                    let Some(raw) = item else {
+                        break;
+                    };
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let record = process_raw_photo(raw);
+                    if tx.send(record).is_err() {
+                        break;
+                    }
+                }));
+            }
+            drop(db_tx);
+
+            // Stage 1: Bounded I/O Intake Workers (single read per file)
+            let to_scan_ref = &to_scan;
+            let next_idx_ref = &next_idx;
+            let mut io_handles = Vec::with_capacity(io_workers);
+            for _ in 0..io_workers {
+                let tx = io_tx.clone();
+                io_handles.push(scope.spawn(move || loop {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_idx_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= to_scan_ref.len() {
+                        break;
+                    }
+                    let filename = &to_scan_ref[idx];
+                    let path = source_dir.join(filename);
+                    let mtime = mtime_formatted(&path);
+                    let bytes = fs::read(&path).ok();
+                    if tx
+                        .send(RawPhoto {
+                            filename: filename.clone(),
+                            bytes,
+                            mtime,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }));
+            }
+            drop(io_tx);
+
+            for h in io_handles {
+                let _ = h.join();
+            }
+            for h in cpu_handles {
+                let _ = h.join();
+            }
 
             writer_handle
                 .join()
                 .map_err(|_| AppError::InvalidInput("SQLite writer thread panicked".into()))?
-        });
+        })?;
 
-        newly_indexed += writer_result?;
         let cancelled = cancel_flag.load(Ordering::Relaxed);
-
         Ok(ScanReport {
             total_files,
             newly_indexed,
@@ -248,6 +357,8 @@ pub fn open_cache_connection(db_path: &Path) -> Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
+         PRAGMA cache_size = -64000;
+         PRAGMA temp_store = MEMORY;
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(|e| AppError::InvalidInput(format!("SQLite pragma error: {e}")))?;
@@ -291,37 +402,129 @@ pub fn compute_ev100(aperture: f64, shutter: f64, iso: i64) -> Option<f64> {
     Some((ev * 100.0).round() / 100.0)
 }
 
-pub fn compute_sharpness_and_thumbnail(path: &Path) -> Result<(f64, Vec<u8>)> {
-    let img = ImageReader::open(path)?
-        .with_guessed_format()?
-        .decode()
-        .map_err(|e| AppError::InvalidInput(format!("image decode error: {e}")))?;
+pub fn format_scan_throughput(newly_done: usize, remaining: usize, elapsed_secs: f64) -> String {
+    if newly_done == 0 || !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return String::new();
+    }
+    let rate = newly_done as f64 / elapsed_secs;
+    if !rate.is_finite() || rate <= 0.0 {
+        return String::new();
+    }
+    let rate_rounded = rate.round().max(1.0) as u64;
+    if remaining == 0 {
+        return format!("{rate_rounded}/s");
+    }
+    let eta_secs = (remaining as f64 / rate).round() as u64;
+    let eta_str = if eta_secs >= 3600 {
+        format!("{}h {}m", eta_secs / 3600, (eta_secs % 3600) / 60)
+    } else if eta_secs >= 60 {
+        format!("{}m {}s", eta_secs / 60, eta_secs % 60)
+    } else {
+        format!("{eta_secs}s")
+    };
+    format!("{rate_rounded}/s · ETA {eta_str}")
+}
 
-    let sharpness = compute_laplacian_variance(&img);
-    let thumbnail = encode_thumbnail_jpeg(&img)?;
+/// Decodes image bytes into an RGB24 buffer, using pure-Rust JPEG DCT 1/2..1/8 downscaling
+/// when the input is a JPEG so high-resolution camera files decode straight to ~500-750px.
+pub fn decode_downscaled_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        if let Ok(decoded) = decode_jpeg_dct_scaled(bytes) {
+            return Ok(decoded);
+        }
+    }
+
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| AppError::InvalidInput(format!("image decode error: {e}")))?;
+    let rgb = img.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    Ok((w, h, rgb.into_raw()))
+}
+
+fn decode_jpeg_dct_scaled(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    let _ = decoder.scale(500, 500);
+    let data = decoder
+        .decode()
+        .map_err(|e| AppError::InvalidInput(format!("jpeg DCT decode error: {e}")))?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| AppError::InvalidInput("missing jpeg info".into()))?;
+    let w = info.width as u32;
+    let h = info.height as u32;
+
+    let rgb = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => data,
+        jpeg_decoder::PixelFormat::L8 => {
+            let mut out = Vec::with_capacity(data.len() * 3);
+            for &g in &data {
+                out.extend_from_slice(&[g, g, g]);
+            }
+            out
+        }
+        jpeg_decoder::PixelFormat::L16 => {
+            let mut out = Vec::with_capacity((data.len() / 2) * 3);
+            for chunk in data.as_chunks::<2>().0 {
+                let g = chunk[0];
+                out.extend_from_slice(&[g, g, g]);
+            }
+            out
+        }
+        jpeg_decoder::PixelFormat::CMYK32 => {
+            let mut out = Vec::with_capacity((data.len() / 4) * 3);
+            for cmyk in data.as_chunks::<4>().0 {
+                let c = cmyk[0] as u32;
+                let m = cmyk[1] as u32;
+                let y = cmyk[2] as u32;
+                let k = cmyk[3] as u32;
+                out.push(((c * k) / 255) as u8);
+                out.push(((m * k) / 255) as u8);
+                out.push(((y * k) / 255) as u8);
+            }
+            out
+        }
+    };
+
+    Ok((w, h, rgb))
+}
+
+pub fn compute_sharpness_and_thumbnail(path: &Path) -> Result<(f64, Vec<u8>)> {
+    let bytes = fs::read(path)?;
+    compute_sharpness_and_thumbnail_from_bytes(&bytes)
+}
+
+fn compute_sharpness_and_thumbnail_from_bytes(bytes: &[u8]) -> Result<(f64, Vec<u8>)> {
+    let (w, h, rgb) = decode_downscaled_rgb(bytes)?;
+    if w == 0 || h == 0 {
+        return Ok((0.0, Vec::new()));
+    }
+    let sharpness = compute_laplacian_variance_rgb(w, h, &rgb);
+    let thumbnail = encode_thumbnail_jpeg_rgb(w, h, rgb)?;
     Ok((sharpness, thumbnail))
 }
 
-fn compute_laplacian_variance(img: &DynamicImage) -> f64 {
-    let gray = img.to_luma8();
-    let (w, h) = gray.dimensions();
-    if w == 0 || h == 0 {
-        return 0.0;
-    }
-
+fn compute_laplacian_variance_rgb(w: u32, h: u32, rgb: &[u8]) -> f64 {
     let scale = (SHARPNESS_MAX_DIM / w as f64).min(SHARPNESS_MAX_DIM / h as f64);
     let dst_w = ((w as f64 * scale) as u32).max(1);
     let dst_h = ((h as f64 * scale) as u32).max(1);
 
+    // Convert to luma on the already-small DCT-decoded buffer
+    let mut gray = Vec::with_capacity((w as usize) * (h as usize));
+    for px in rgb.as_chunks::<3>().0 {
+        // Rec.601 integer luma approximation
+        let l = (77u32 * px[0] as u32 + 150u32 * px[1] as u32 + 29u32 * px[2] as u32) >> 8;
+        gray.push(l as u8);
+    }
+
     let resized_buf: Vec<u8> = if dst_w == w && dst_h == h {
-        gray.into_raw()
-    } else if let Ok(src) = FirImage::from_vec_u8(w, h, gray.into_raw(), PixelType::U8) {
+        gray
+    } else if let Ok(src) = FirImage::from_vec_u8(w, h, gray, PixelType::U8) {
         let mut dst = FirImage::new(dst_w, dst_h, PixelType::U8);
-        let mut resizer = Resizer::new();
         let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
             fast_image_resize::FilterType::Box,
         ));
-        if resizer.resize(&src, &mut dst, Some(&opts)).is_ok() {
+        let ok = TL_RESIZER.with(|cell| cell.borrow_mut().resize(&src, &mut dst, Some(&opts)).is_ok());
+        if ok {
             dst.into_vec()
         } else {
             return 0.0;
@@ -363,29 +566,21 @@ fn compute_laplacian_variance(img: &DynamicImage) -> f64 {
     var.max(0.0)
 }
 
-fn encode_thumbnail_jpeg(img: &DynamicImage) -> Result<Vec<u8>> {
-    let rgb = img.to_rgb8();
-    let (w, h) = rgb.dimensions();
-    if w == 0 || h == 0 {
-        return Ok(Vec::new());
-    }
-
+fn encode_thumbnail_jpeg_rgb(w: u32, h: u32, rgb: Vec<u8>) -> Result<Vec<u8>> {
     let target_h = THUMB_HEIGHT;
-    let target_w = ((w as f64) * (target_h as f64 / h as f64)) as u32;
-    let target_w = target_w.max(1);
+    let target_w = (((w as f64) * (target_h as f64 / h as f64)) as u32).max(1);
 
     let thumb_rgb = if target_w == w && target_h == h {
-        rgb.into_raw()
+        rgb
     } else {
-        let src = FirImage::from_vec_u8(w, h, rgb.into_raw(), PixelType::U8x3)
+        let src = FirImage::from_vec_u8(w, h, rgb, PixelType::U8x3)
             .map_err(|e| AppError::InvalidInput(format!("thumbnail src error: {e}")))?;
         let mut dst = FirImage::new(target_w, target_h, PixelType::U8x3);
-        let mut resizer = Resizer::new();
         let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
             fast_image_resize::FilterType::Box,
         ));
-        resizer
-            .resize(&src, &mut dst, Some(&opts))
+        TL_RESIZER
+            .with(|cell| cell.borrow_mut().resize(&src, &mut dst, Some(&opts)))
             .map_err(|e| AppError::InvalidInput(format!("thumbnail resize error: {e}")))?;
         dst.into_vec()
     };
@@ -398,19 +593,31 @@ fn encode_thumbnail_jpeg(img: &DynamicImage) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn extract_photo_record(source_dir: &Path, filename: &str) -> PhotoRecord {
-    let filepath = source_dir.join(filename);
-    let (sharpness_score, thumbnail) =
-        compute_sharpness_and_thumbnail(&filepath).unwrap_or((0.0, Vec::new()));
+fn process_raw_photo(raw: RawPhoto) -> PhotoRecord {
+    let Some(bytes) = raw.bytes else {
+        return PhotoRecord {
+            filename: raw.filename,
+            date_taken: raw.mtime,
+            iso: None,
+            aperture: None,
+            shutter: None,
+            ev100: None,
+            sharpness_score: 0.0,
+            thumbnail: Vec::new(),
+        };
+    };
 
-    let (date_taken, iso, aperture, shutter) = extract_exif_fields(&filepath);
+    let (date_taken, iso, aperture, shutter) = extract_exif_fields_from_bytes(&bytes, &raw.mtime);
     let ev100 = match (aperture, shutter, iso) {
         (Some(ap), Some(sh), Some(i)) => compute_ev100(ap, sh, i),
         _ => None,
     };
 
+    let (sharpness_score, thumbnail) =
+        compute_sharpness_and_thumbnail_from_bytes(&bytes).unwrap_or((0.0, Vec::new()));
+
     PhotoRecord {
-        filename: filename.to_string(),
+        filename: raw.filename,
         date_taken,
         iso,
         aperture,
@@ -421,42 +628,43 @@ fn extract_photo_record(source_dir: &Path, filename: &str) -> PhotoRecord {
     }
 }
 
-fn extract_exif_fields(filepath: &Path) -> (String, Option<i64>, Option<f64>, Option<f64>) {
+fn extract_exif_fields_from_bytes(
+    bytes: &[u8],
+    mtime_fallback: &str,
+) -> (String, Option<i64>, Option<f64>, Option<f64>) {
     let mut date_taken: Option<String> = None;
     let mut iso: Option<i64> = None;
     let mut aperture: Option<f64> = None;
     let mut shutter: Option<f64> = None;
 
-    if let Ok(file) = File::open(filepath) {
-        let mut reader = BufReader::new(file);
-        if let Ok(exif) = ExifReader::new().read_from_container(&mut reader) {
-            if let Some(field) = exif.get_field(Tag::DateTimeOriginal, In::PRIMARY) {
-                let raw = field.display_value().to_string();
-                let cleaned = raw.trim().trim_matches('"');
-                if let Ok(dt) = NaiveDateTime::parse_from_str(cleaned, "%Y-%m-%d %H:%M:%S")
-                    .or_else(|_| NaiveDateTime::parse_from_str(cleaned, "%Y:%m:%d %H:%M:%S"))
-                {
-                    date_taken = Some(dt.format("%Y-%m-%d %H:%M:%S").to_string());
-                }
+    let mut reader = BufReader::new(Cursor::new(bytes));
+    if let Ok(exif) = ExifReader::new().read_from_container(&mut reader) {
+        if let Some(field) = exif.get_field(Tag::DateTimeOriginal, In::PRIMARY) {
+            let raw = field.display_value().to_string();
+            let cleaned = raw.trim().trim_matches('"');
+            if let Ok(dt) = NaiveDateTime::parse_from_str(cleaned, "%Y-%m-%d %H:%M:%S")
+                .or_else(|_| NaiveDateTime::parse_from_str(cleaned, "%Y:%m:%d %H:%M:%S"))
+            {
+                date_taken = Some(dt.format("%Y-%m-%d %H:%M:%S").to_string());
             }
+        }
 
-            if let Some(field) = exif.get_field(Tag::PhotographicSensitivity, In::PRIMARY) {
-                if let Some(v) = field.value.get_uint(0) {
-                    iso = Some(v as i64);
-                }
+        if let Some(field) = exif.get_field(Tag::PhotographicSensitivity, In::PRIMARY) {
+            if let Some(v) = field.value.get_uint(0) {
+                iso = Some(v as i64);
             }
+        }
 
-            if let Some(field) = exif.get_field(Tag::FNumber, In::PRIMARY) {
-                aperture = exif_value_to_f64(&field.value);
-            }
+        if let Some(field) = exif.get_field(Tag::FNumber, In::PRIMARY) {
+            aperture = exif_value_to_f64(&field.value);
+        }
 
-            if let Some(field) = exif.get_field(Tag::ExposureTime, In::PRIMARY) {
-                shutter = exif_value_to_f64(&field.value);
-            }
+        if let Some(field) = exif.get_field(Tag::ExposureTime, In::PRIMARY) {
+            shutter = exif_value_to_f64(&field.value);
         }
     }
 
-    let final_date = date_taken.unwrap_or_else(|| mtime_formatted(filepath));
+    let final_date = date_taken.unwrap_or_else(|| mtime_fallback.to_string());
     (final_date, iso, aperture, shutter)
 }
 
