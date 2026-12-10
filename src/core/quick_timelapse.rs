@@ -134,12 +134,60 @@ where
     }
 
     let ordered_files = resolve_ordered_filenames(source_dir)?;
-    if ordered_files.is_empty() {
+    render_timelapse_from_list(
+        source_dir,
+        &ordered_files,
+        output_path,
+        config,
+        progress_cb,
+        cancel_flag,
+    )
+}
+
+pub fn render_timelapse_from_list<F>(
+    source_dir: impl AsRef<Path>,
+    filenames: &[String],
+    output_path: impl AsRef<Path>,
+    config: &TimelapseConfig,
+    progress_cb: F,
+    cancel_flag: &AtomicBool,
+) -> Result<TimelapseReport>
+where
+    F: Fn(usize, usize) + Send + Sync,
+{
+    validate_config(config)?;
+
+    let source_dir = source_dir.as_ref();
+    let output_path = output_path.as_ref();
+
+    if !source_dir.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "source directory does not exist or is not a directory: {}",
+            source_dir.display()
+        )));
+    }
+
+    if filenames.is_empty() {
         return Err(AppError::InvalidInput(format!(
             "no supported photos found in {}",
             source_dir.display()
         )));
     }
+
+    for name in filenames {
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || name.contains('\0')
+        {
+            return Err(AppError::InvalidInput(format!(
+                "invalid filename in filtered list: '{name}'"
+            )));
+        }
+    }
+
+    let ordered_files = filenames;
 
     let plan = compute_sampling_plan(
         ordered_files.len(),

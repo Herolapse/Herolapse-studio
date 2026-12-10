@@ -58,6 +58,9 @@ pub enum TextKey {
     PresetNamePlaceholder,
     SavePreset,
     DeletePreset,
+    SendTo,
+    UsingFilteredSelection,
+    ClearSelection,
     TimeStamperTitle,
     SelectInputFolder,
     SelectOutputFolder,
@@ -133,6 +136,9 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::PresetNamePlaceholder,
     TextKey::SavePreset,
     TextKey::DeletePreset,
+    TextKey::SendTo,
+    TextKey::UsingFilteredSelection,
+    TextKey::ClearSelection,
     TextKey::TimeStamperTitle,
     TextKey::SelectInputFolder,
     TextKey::SelectOutputFolder,
@@ -304,6 +310,15 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
 
         (Language::En, TextKey::DeletePreset) => "Delete",
         (Language::It, TextKey::DeletePreset) => "Elimina",
+
+        (Language::En, TextKey::SendTo) => "Send to...",
+        (Language::It, TextKey::SendTo) => "Invia a...",
+
+        (Language::En, TextKey::UsingFilteredSelection) => "Using filtered photos from Hero Select:",
+        (Language::It, TextKey::UsingFilteredSelection) => "Usando foto filtrate da Hero Select:",
+
+        (Language::En, TextKey::ClearSelection) => "Clear",
+        (Language::It, TextKey::ClearSelection) => "Rimuovi",
 
         (Language::En, TextKey::TimeStamperTitle) => "Burn EXIF timestamps onto photos",
         (Language::It, TextKey::TimeStamperTitle) => "Aggiungi timestamp EXIF sulle foto",

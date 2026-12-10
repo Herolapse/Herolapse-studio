@@ -1,7 +1,7 @@
 ---
 id: SPEC-013
 title: "Direct Filtered Pipeline (Chained Workflow)"
-status: approved
+status: completed
 depends_on:
   - SPEC-003
   - SPEC-004
@@ -11,9 +11,11 @@ depends_on:
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/direct_filtered_pipeline.rs
 ---
+
 
 
 # SPEC-013: Direct Filtered Pipeline (Chained Workflow)

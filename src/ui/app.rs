@@ -15,10 +15,16 @@ use crate::core::hero_select::{
     PhotoMetadata,
 };
 use crate::core::indexer::{format_scan_throughput, PhotoIndexer, ScanReport};
-use crate::core::quick_timelapse::{render_timelapse, TimelapseConfig, TimelapseReport};
-use crate::core::sequence_builder::{build_sequence, SequenceMode, SequencePhase, SequenceReport};
+use crate::core::quick_timelapse::{
+    render_timelapse, render_timelapse_from_list, TimelapseConfig, TimelapseReport,
+};
+use crate::core::sequence_builder::{
+    build_sequence, build_sequence_from_list, SequenceMode, SequencePhase, SequenceReport,
+};
 use crate::core::settings::{default_settings_path, AppSettings, FilterPreset};
-use crate::core::time_stamper::{stamp_directory, StampReport, WatermarkConfig, WatermarkPosition};
+use crate::core::time_stamper::{
+    stamp_directory, stamp_file_list, StampReport, WatermarkConfig, WatermarkPosition,
+};
 use crate::error::{AppError, Result};
 use crate::ui::i18n::{t, Language, TextKey};
 use crate::ui::icons::{IconCache, IconKind};
@@ -228,6 +234,7 @@ impl Default for HeroSelectTabState {
 struct TimeStamperTabState {
     input_dir: Option<PathBuf>,
     output_dir: Option<PathBuf>,
+    filtered_files: Option<Vec<String>>,
     x_pct: f32,
     y_pct: f32,
     preview_image_bytes: Option<ColorImage>,
@@ -246,6 +253,7 @@ impl Default for TimeStamperTabState {
         Self {
             input_dir: None,
             output_dir: None,
+            filtered_files: None,
             x_pct: 0.75,
             y_pct: 0.85,
             preview_image_bytes: None,
@@ -264,6 +272,7 @@ impl Default for TimeStamperTabState {
 struct SequenceBuilderTabState {
     input_dir: Option<PathBuf>,
     output_dir: Option<PathBuf>,
+    filtered_files: Option<Vec<String>>,
     in_place: bool,
     prefix: String,
     progress: f32,
@@ -279,6 +288,7 @@ impl Default for SequenceBuilderTabState {
         Self {
             input_dir: None,
             output_dir: None,
+            filtered_files: None,
             in_place: false,
             prefix: "timelapse".to_string(),
             progress: 0.0,
@@ -294,6 +304,7 @@ impl Default for SequenceBuilderTabState {
 struct QuickTimelapseTabState {
     source_dir: Option<PathBuf>,
     output_file: Option<PathBuf>,
+    filtered_files: Option<Vec<String>>,
     duration_secs: String,
     fps: String,
     anti_flicker_fade: bool,
@@ -310,6 +321,7 @@ impl Default for QuickTimelapseTabState {
         Self {
             source_dir: None,
             output_file: None,
+            filtered_files: None,
             duration_secs: "10".to_string(),
             fps: "30".to_string(),
             anti_flicker_fade: true,
@@ -699,6 +711,66 @@ impl HerolapseApp {
         });
     }
 
+    fn collect_hero_filtered_handoff(&mut self) -> Option<(PathBuf, Vec<String>)> {
+        let source_dir = self.hero.source_dir.clone()?;
+        let criteria = match self.build_hero_criteria() {
+            Ok(c) => c,
+            Err(e) => {
+                self.hero.error_text = Some(e.to_string());
+                return None;
+            }
+        };
+        let engine = match HeroSelectEngine::new(&source_dir) {
+            Ok(e) => e,
+            Err(e) => {
+                self.hero.error_text = Some(e.to_string());
+                return None;
+            }
+        };
+        match engine.query_filenames(&criteria) {
+            Ok(files) if !files.is_empty() => Some((source_dir, files)),
+            Ok(_) => None,
+            Err(e) => {
+                self.hero.error_text = Some(e.to_string());
+                None
+            }
+        }
+    }
+
+    pub fn send_hero_to_time_stamper(&mut self) {
+        if let Some((source_dir, files)) = self.collect_hero_filtered_handoff() {
+            self.load_stamper_preview(&source_dir);
+            self.stamper.input_dir = Some(source_dir);
+            self.stamper.filtered_files = Some(files);
+            self.active_tab = ActiveTab::TimeStamper;
+        }
+    }
+
+    pub fn send_hero_to_sequence_builder(&mut self) {
+        if let Some((source_dir, files)) = self.collect_hero_filtered_handoff() {
+            self.sequence.input_dir = Some(source_dir);
+            self.sequence.filtered_files = Some(files);
+            self.active_tab = ActiveTab::SequenceBuilder;
+        }
+    }
+
+    pub fn send_hero_to_quick_timelapse(&mut self) {
+        if let Some((source_dir, files)) = self.collect_hero_filtered_handoff() {
+            self.timelapse.source_dir = Some(source_dir);
+            self.timelapse.filtered_files = Some(files);
+            self.active_tab = ActiveTab::QuickTimelapse;
+        }
+    }
+
+    pub fn active_filtered_handoff_count(&self, tab: ActiveTab) -> Option<usize> {
+        match tab {
+            ActiveTab::HeroSelect => None,
+            ActiveTab::TimeStamper => self.stamper.filtered_files.as_ref().map(Vec::len),
+            ActiveTab::SequenceBuilder => self.sequence.filtered_files.as_ref().map(Vec::len),
+            ActiveTab::QuickTimelapse => self.timelapse.filtered_files.as_ref().map(Vec::len),
+        }
+    }
+
     pub fn start_time_stamper(&mut self) {
         if self.stamper.busy {
             return;
@@ -719,6 +791,7 @@ impl HerolapseApp {
             },
             ..WatermarkConfig::default()
         };
+        let filtered_files = self.stamper.filtered_files.clone();
 
         self.stamper.error_text = None;
         self.stamper.progress = 0.0;
@@ -730,15 +803,31 @@ impl HerolapseApp {
 
         thread::spawn(move || {
             let tx_prog = tx.clone();
-            match stamp_directory(
-                input_dir,
-                output_dir,
-                &config,
-                move |done, total, name, _ok| {
-                    let _ = tx_prog.send(StampWorkerMsg::Progress(done, total, name.to_string()));
-                },
-                &cancel,
-            ) {
+            let result = if let Some(files) = filtered_files {
+                stamp_file_list(
+                    input_dir,
+                    &files,
+                    output_dir,
+                    &config,
+                    move |done, total, name, _ok| {
+                        let _ =
+                            tx_prog.send(StampWorkerMsg::Progress(done, total, name.to_string()));
+                    },
+                    &cancel,
+                )
+            } else {
+                stamp_directory(
+                    input_dir,
+                    output_dir,
+                    &config,
+                    move |done, total, name, _ok| {
+                        let _ =
+                            tx_prog.send(StampWorkerMsg::Progress(done, total, name.to_string()));
+                    },
+                    &cancel,
+                )
+            };
+            match result {
                 Ok(report) => {
                     let _ = tx.send(StampWorkerMsg::Done(report));
                 }
@@ -806,6 +895,7 @@ impl HerolapseApp {
             SequenceMode::CopyTo(out_dir)
         };
 
+        let filtered_files = self.sequence.filtered_files.clone();
         self.sequence.error_text = None;
         self.sequence.progress = 0.0;
         self.sequence.busy = true;
@@ -816,15 +906,29 @@ impl HerolapseApp {
 
         thread::spawn(move || {
             let tx_prog = tx.clone();
-            match build_sequence(
-                input_dir,
-                mode,
-                &prefix,
-                move |phase, done, total| {
-                    let _ = tx_prog.send(SeqWorkerMsg::Progress(phase, done, total));
-                },
-                &cancel,
-            ) {
+            let result = if let Some(files) = filtered_files {
+                build_sequence_from_list(
+                    input_dir,
+                    &files,
+                    mode,
+                    &prefix,
+                    move |phase, done, total| {
+                        let _ = tx_prog.send(SeqWorkerMsg::Progress(phase, done, total));
+                    },
+                    &cancel,
+                )
+            } else {
+                build_sequence(
+                    input_dir,
+                    mode,
+                    &prefix,
+                    move |phase, done, total| {
+                        let _ = tx_prog.send(SeqWorkerMsg::Progress(phase, done, total));
+                    },
+                    &cancel,
+                )
+            };
+            match result {
                 Ok(report) => {
                     let _ = tx.send(SeqWorkerMsg::Done(report));
                 }
@@ -871,6 +975,7 @@ impl HerolapseApp {
             ..TimelapseConfig::default()
         };
 
+        let filtered_files = self.timelapse.filtered_files.clone();
         self.timelapse.error_text = None;
         self.timelapse.progress = 0.0;
         self.timelapse.busy = true;
@@ -881,15 +986,29 @@ impl HerolapseApp {
 
         thread::spawn(move || {
             let tx_prog = tx.clone();
-            match render_timelapse(
-                source_dir,
-                output_file,
-                &cfg,
-                move |done, total| {
-                    let _ = tx_prog.send(VideoWorkerMsg::Progress(done, total));
-                },
-                &cancel,
-            ) {
+            let result = if let Some(files) = filtered_files {
+                render_timelapse_from_list(
+                    source_dir,
+                    &files,
+                    output_file,
+                    &cfg,
+                    move |done, total| {
+                        let _ = tx_prog.send(VideoWorkerMsg::Progress(done, total));
+                    },
+                    &cancel,
+                )
+            } else {
+                render_timelapse(
+                    source_dir,
+                    output_file,
+                    &cfg,
+                    move |done, total| {
+                        let _ = tx_prog.send(VideoWorkerMsg::Progress(done, total));
+                    },
+                    &cancel,
+                )
+            };
+            match result {
                 Ok(report) => {
                     let _ = tx.send(VideoWorkerMsg::Done(report));
                 }
@@ -1720,6 +1839,40 @@ impl HerolapseApp {
                             ) {
                                 self.start_hero_copy();
                             }
+
+                            ui.add_space(8.0);
+                            let can_send = !self.hero.busy && self.hero.total_filtered > 0;
+                            ui.add_enabled_ui(can_send, |ui| {
+                                ui.menu_button(
+                                    RichText::new(t(lang, TextKey::SendTo))
+                                        .size(13.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                    |ui| {
+                                        if ui
+                                            .button(t(lang, TextKey::TabTimeStamper))
+                                            .clicked()
+                                        {
+                                            self.send_hero_to_time_stamper();
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .button(t(lang, TextKey::TabSequenceBuilder))
+                                            .clicked()
+                                        {
+                                            self.send_hero_to_sequence_builder();
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .button(t(lang, TextKey::TabQuickTimelapse))
+                                            .clicked()
+                                        {
+                                            self.send_hero_to_quick_timelapse();
+                                            ui.close_menu();
+                                        }
+                                    },
+                                );
+                            });
                         });
                     });
                 });
@@ -2097,6 +2250,13 @@ impl HerolapseApp {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             self.load_stamper_preview(&dir);
                             self.stamper.input_dir = Some(dir);
+                            self.stamper.filtered_files = None;
+                        }
+                    }
+
+                    if let Some(count) = self.stamper.filtered_files.as_ref().map(Vec::len) {
+                        if filtered_selection_banner(ui, lang, count) {
+                            self.stamper.filtered_files = None;
                         }
                     }
 
@@ -2285,6 +2445,13 @@ impl HerolapseApp {
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             self.sequence.input_dir = Some(dir);
+                            self.sequence.filtered_files = None;
+                        }
+                    }
+
+                    if let Some(count) = self.sequence.filtered_files.as_ref().map(Vec::len) {
+                        if filtered_selection_banner(ui, lang, count) {
+                            self.sequence.filtered_files = None;
                         }
                     }
 
@@ -2389,6 +2556,13 @@ impl HerolapseApp {
                     ) {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             self.timelapse.source_dir = Some(dir);
+                            self.timelapse.filtered_files = None;
+                        }
+                    }
+
+                    if let Some(count) = self.timelapse.filtered_files.as_ref().map(Vec::len) {
+                        if filtered_selection_banner(ui, lang, count) {
+                            self.timelapse.filtered_files = None;
                         }
                     }
 
@@ -2700,4 +2874,37 @@ fn draw_histogram(ui: &mut egui::Ui, hist: &Histogram, active_min: f64, active_m
             color,
         );
     }
+}
+
+fn filtered_selection_banner(ui: &mut egui::Ui, lang: Language, count: usize) -> bool {
+    let mut cleared = false;
+    Frame::none()
+        .fill(ACCENT_SOFT)
+        .stroke(Stroke::new(1.0_f32, ACCENT_PRIMARY))
+        .rounding(Rounding::same(CORNER_RADIUS))
+        .inner_margin(Margin::symmetric(10.0, 6.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} {}",
+                        t(lang, TextKey::UsingFilteredSelection),
+                        count
+                    ))
+                    .size(12.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .small_button(t(lang, TextKey::ClearSelection))
+                        .clicked()
+                    {
+                        cleared = true;
+                    }
+                });
+            });
+        });
+    cleared
 }

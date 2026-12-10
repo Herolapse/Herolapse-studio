@@ -115,6 +115,75 @@ where
     // Deterministic sort by (capture_timestamp ASC, original_filename ASC)
     entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
+    let ordered_names: Vec<String> = entries.into_iter().map(|(name, _)| name).collect();
+    build_sequence_from_list(input_dir, &ordered_names, mode, prefix, progress_cb, cancel_flag)
+}
+
+pub fn build_sequence_from_list<F>(
+    input_dir: impl AsRef<Path>,
+    filenames: &[String],
+    mode: SequenceMode,
+    prefix: &str,
+    progress_cb: F,
+    cancel_flag: &AtomicBool,
+) -> Result<SequenceReport>
+where
+    F: Fn(SequencePhase, usize, usize) + Send + Sync,
+{
+    let input_dir = input_dir.as_ref();
+    if !input_dir.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "input directory does not exist or is not a directory: {}",
+            input_dir.display()
+        )));
+    }
+
+    let prefix = prefix.trim();
+    if prefix.is_empty() || prefix.contains('/') || prefix.contains('\\') || prefix.contains('\0') {
+        return Err(AppError::InvalidInput(format!(
+            "invalid sequence prefix: '{prefix}'"
+        )));
+    }
+
+    if let SequenceMode::CopyTo(ref out_dir) = mode {
+        if paths_refer_to_same_dir(input_dir, out_dir) {
+            return Err(AppError::InvalidInput(
+                "output_dir must differ from input_dir in CopyTo mode; use InPlace mode instead"
+                    .into(),
+            ));
+        }
+    }
+
+    for name in filenames {
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || name.contains('\0')
+        {
+            return Err(AppError::InvalidInput(format!(
+                "invalid filename in filtered list: '{name}'"
+            )));
+        }
+    }
+
+    let total = filenames.len();
+    if total == 0 {
+        return Ok(SequenceReport {
+            total: 0,
+            processed: 0,
+            cancelled: false,
+        });
+    }
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Ok(SequenceReport {
+            total,
+            processed: 0,
+            cancelled: true,
+        });
+    }
+
     let padding = total.to_string().len();
 
     match mode {
@@ -130,32 +199,29 @@ where
                 .map_err(|e| AppError::InvalidInput(format!("thread pool error: {e}")))?;
 
             pool.install(|| {
-                entries
-                    .par_iter()
-                    .enumerate()
-                    .for_each(|(idx, (filename, _))| {
-                        if cancel_flag.load(Ordering::Relaxed) {
-                            return;
+                filenames.par_iter().enumerate().for_each(|(idx, filename)| {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if first_err.lock().unwrap().is_some() {
+                        return;
+                    }
+                    let src = input_dir.join(filename);
+                    let ext = lowercase_ext(&src);
+                    let target_name = format!("{prefix}_{:0padding$}.{ext}", idx + 1);
+                    let dst = output_dir.join(target_name);
+                    if let Err(e) = fs::copy(&src, &dst) {
+                        let mut guard = first_err.lock().unwrap();
+                        if guard.is_none() {
+                            *guard = Some(e);
                         }
-                        if first_err.lock().unwrap().is_some() {
-                            return;
-                        }
-                        let src = input_dir.join(filename);
-                        let ext = lowercase_ext(&src);
-                        let target_name = format!("{prefix}_{:0padding$}.{ext}", idx + 1);
-                        let dst = output_dir.join(target_name);
-                        if let Err(e) = fs::copy(&src, &dst) {
-                            let mut guard = first_err.lock().unwrap();
-                            if guard.is_none() {
-                                *guard = Some(e);
-                            }
-                            return;
-                        }
-                        let done = copied.fetch_add(1, Ordering::Relaxed) + 1;
-                        if done.is_multiple_of(10) || done == total {
-                            progress_cb(SequencePhase::Copying, done, total);
-                        }
-                    });
+                        return;
+                    }
+                    let done = copied.fetch_add(1, Ordering::Relaxed) + 1;
+                    if done.is_multiple_of(10) || done == total {
+                        progress_cb(SequencePhase::Copying, done, total);
+                    }
+                });
             });
 
             if let Some(err) = first_err.into_inner().unwrap() {
@@ -169,12 +235,10 @@ where
             })
         }
         SequenceMode::InPlace => {
-            // Phase 1: Collision-free temporary renames with rollback on cancel
             let mut temp_renamed: Vec<(PathBuf, PathBuf, String)> = Vec::with_capacity(total);
 
-            for (idx, (filename, _)) in entries.iter().enumerate() {
+            for (idx, filename) in filenames.iter().enumerate() {
                 if cancel_flag.load(Ordering::Relaxed) {
-                    // Roll back Phase-1 renames so directory stays clean
                     for (orig_path, tmp_path, _) in temp_renamed.into_iter().rev() {
                         let _ = fs::rename(&tmp_path, &orig_path);
                     }
@@ -197,7 +261,6 @@ where
                 }
             }
 
-            // Phase 2: Final sequential names
             let mut finalized = 0usize;
             for (idx, (_, tmp_path, ext)) in temp_renamed.iter().enumerate() {
                 if cancel_flag.load(Ordering::Relaxed) {

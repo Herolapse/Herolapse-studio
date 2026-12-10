@@ -191,7 +191,45 @@ where
     }
     files.sort();
 
-    let total = files.len();
+    stamp_file_list(input_dir, &files, output_dir, config, progress_cb, cancel_flag)
+}
+
+pub fn stamp_file_list<F>(
+    input_dir: impl AsRef<Path>,
+    filenames: &[String],
+    output_dir: impl AsRef<Path>,
+    config: &WatermarkConfig,
+    progress_cb: F,
+    cancel_flag: &AtomicBool,
+) -> Result<StampReport>
+where
+    F: Fn(usize, usize, &str, bool) + Send + Sync,
+{
+    validate_config(config)?;
+
+    let input_dir = input_dir.as_ref();
+    let output_dir = output_dir.as_ref();
+
+    if !input_dir.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "input directory does not exist or is not a directory: {}",
+            input_dir.display()
+        )));
+    }
+
+    if paths_refer_to_same_dir(input_dir, output_dir) {
+        return Err(AppError::InvalidInput(
+            "input_dir and output_dir must be different directories".into(),
+        ));
+    }
+
+    for name in filenames {
+        validate_safe_filename(name)?;
+    }
+
+    fs::create_dir_all(output_dir)?;
+
+    let total = filenames.len();
     if total == 0 {
         return Ok(StampReport {
             total: 0,
@@ -214,7 +252,7 @@ where
     let failed = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
 
-    files.par_iter().for_each(|filename| {
+    filenames.par_iter().for_each(|filename| {
         if cancel_flag.load(Ordering::Relaxed) {
             return;
         }
@@ -236,6 +274,20 @@ where
         failed: failed.load(Ordering::Relaxed),
         cancelled: cancel_flag.load(Ordering::Relaxed),
     })
+}
+
+fn validate_safe_filename(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return Err(AppError::InvalidInput(format!(
+            "invalid filename in filtered list: '{name}'"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_config(config: &WatermarkConfig) -> Result<()> {
