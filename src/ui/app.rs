@@ -11,11 +11,13 @@ use egui::{
 };
 
 use crate::core::hero_select::{
-    CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine, PhotoMetadata,
+    CopyReport, DatasetStats, FilterCriteria, FilteredPhoto, HeroSelectEngine, Histogram,
+    PhotoMetadata,
 };
 use crate::core::indexer::{format_scan_throughput, PhotoIndexer, ScanReport};
 use crate::core::quick_timelapse::{render_timelapse, TimelapseConfig, TimelapseReport};
 use crate::core::sequence_builder::{build_sequence, SequenceMode, SequencePhase, SequenceReport};
+use crate::core::settings::{default_settings_path, AppSettings, FilterPreset};
 use crate::core::time_stamper::{stamp_directory, StampReport, WatermarkConfig, WatermarkPosition};
 use crate::error::{AppError, Result};
 use crate::ui::i18n::{t, Language, TextKey};
@@ -112,6 +114,8 @@ enum HeroWorkerMsg {
     ScanDone {
         report: ScanReport,
         stats: DatasetStats,
+        ev_hist: Option<Histogram>,
+        sharp_hist: Option<Histogram>,
     },
     CopyProgress(usize, usize),
     CopyDone(CopyReport),
@@ -148,9 +152,13 @@ struct HeroSelectTabState {
     min_ev: String,
     max_ev: String,
     detected_ev: Option<(f64, f64)>,
+    ev_histogram: Option<Histogram>,
     exclude_blur: bool,
     sharpness_threshold: String,
     sharpness_stats: (f64, f64),
+    sharpness_histogram: Option<Histogram>,
+    preset_name_input: String,
+    selected_preset: Option<String>,
     current_page: usize,
     page_size: usize,
     total_filtered: usize,
@@ -187,9 +195,13 @@ impl Default for HeroSelectTabState {
             min_ev: "-20.0".to_string(),
             max_ev: "20.0".to_string(),
             detected_ev: None,
+            ev_histogram: None,
             exclude_blur: true,
             sharpness_threshold: "0.0".to_string(),
             sharpness_stats: (0.0, 0.0),
+            sharpness_histogram: None,
+            preset_name_input: String::new(),
+            selected_preset: None,
             current_page: 0,
             page_size: HERO_PAGE_SIZE,
             total_filtered: 0,
@@ -314,6 +326,8 @@ impl Default for QuickTimelapseTabState {
 pub struct HerolapseApp {
     language: Language,
     active_tab: ActiveTab,
+    settings: AppSettings,
+    persist_settings: bool,
     bg_texture: Option<TextureHandle>,
     logo_texture: Option<TextureHandle>,
     icons: IconCache,
@@ -335,6 +349,8 @@ impl HerolapseApp {
         Self {
             language: Language::En,
             active_tab: ActiveTab::HeroSelect,
+            settings: AppSettings::default(),
+            persist_settings: false,
             bg_texture: None,
             logo_texture: None,
             icons: IconCache::default(),
@@ -350,7 +366,29 @@ impl HerolapseApp {
         apply_studio_theme(&cc.egui_ctx);
         let mut app = Self::new_headless();
         app.theme_applied = true;
+        app.persist_settings = true;
+        if let Ok(loaded) = AppSettings::load_from_path(&default_settings_path()) {
+            app.language = if loaded.language == "it" {
+                Language::It
+            } else {
+                Language::En
+            };
+            app.hero.fast_nas_mode = loaded.fast_nas_mode;
+            app.settings = loaded;
+        }
         app
+    }
+
+    fn save_settings_if_enabled(&mut self) {
+        if !self.persist_settings {
+            return;
+        }
+        self.settings.language = match self.language {
+            Language::En => "en".to_string(),
+            Language::It => "it".to_string(),
+        };
+        self.settings.fast_nas_mode = self.hero.fast_nas_mode;
+        let _ = self.settings.save_to_path(&default_settings_path());
     }
 
     pub fn set_language(&mut self, lang: Language) {
@@ -505,15 +543,28 @@ impl HerolapseApp {
                     &cancel,
                 ) {
                     Ok(report) => {
-                        let stats = HeroSelectEngine::new(&dir)
-                            .and_then(|e| e.dataset_stats())
+                        let engine = HeroSelectEngine::new(&dir).ok();
+                        let stats = engine
+                            .as_ref()
+                            .and_then(|e| e.dataset_stats().ok())
                             .unwrap_or(DatasetStats {
                                 ev_range: None,
                                 date_range: None,
                                 sharpness_mean: 0.0,
                                 sharpness_recommended: 0.0,
                             });
-                        let _ = tx.send(HeroWorkerMsg::ScanDone { report, stats });
+                        let ev_hist = engine
+                            .as_ref()
+                            .and_then(|e| e.ev100_histogram(24).ok().flatten());
+                        let sharp_hist = engine
+                            .as_ref()
+                            .and_then(|e| e.sharpness_histogram(24).ok().flatten());
+                        let _ = tx.send(HeroWorkerMsg::ScanDone {
+                            report,
+                            stats,
+                            ev_hist,
+                            sharp_hist,
+                        });
                     }
                     Err(e) => {
                         let _ = tx.send(HeroWorkerMsg::Error(e.to_string()));
@@ -879,8 +930,15 @@ impl HerolapseApp {
                             format!("{}: {done}/{total} ({extra})", t(lang, TextKey::Scanning))
                         };
                     }
-                    HeroWorkerMsg::ScanDone { report, stats } => {
+                    HeroWorkerMsg::ScanDone {
+                        report,
+                        stats,
+                        ev_hist,
+                        sharp_hist,
+                    } => {
                         self.hero.total_indexed = report.total_files;
+                        self.hero.ev_histogram = ev_hist;
+                        self.hero.sharpness_histogram = sharp_hist;
                         self.hero.progress = 1.0;
                         self.hero.status_text = if report.cancelled {
                             t(lang, TextKey::Cancelled).to_string()
@@ -1196,6 +1254,7 @@ impl HerolapseApp {
                         .max_rect(bar_rect)
                         .layout(Layout::right_to_left(Align::Center)),
                     |ui| {
+                        let prev_lang = self.language;
                         egui::ComboBox::from_id_salt("lang_selector")
                             .selected_text(match self.language {
                                 Language::En => "English",
@@ -1205,6 +1264,9 @@ impl HerolapseApp {
                                 ui.selectable_value(&mut self.language, Language::En, "English");
                                 ui.selectable_value(&mut self.language, Language::It, "Italiano");
                             });
+                        if self.language != prev_lang {
+                            self.save_settings_if_enabled();
+                        }
                     },
                 );
             });
@@ -1378,16 +1440,22 @@ impl HerolapseApp {
                             .map(|(lo, hi)| format!("{lo:.1} – {hi:.1} EV"));
                         section_title(ui, t(lang, TextKey::EvFilterTitle), ev_badge.as_deref());
 
-                        let (bar_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 6.0),
-                            Sense::hover(),
-                        );
-                        ui.painter().rect_filled(bar_rect, 3.0, INPUT_BG);
-                        let fill_rect = Rect::from_min_max(
-                            Pos2::new(bar_rect.min.x + bar_rect.width() * 0.15, bar_rect.min.y),
-                            Pos2::new(bar_rect.min.x + bar_rect.width() * 0.85, bar_rect.max.y),
-                        );
-                        ui.painter().rect_filled(fill_rect, 3.0, ACCENT_PRIMARY);
+                        if let Some(ref hist) = self.hero.ev_histogram {
+                            let lo = self.hero.min_ev.trim().parse::<f64>().unwrap_or(-100.0);
+                            let hi = self.hero.max_ev.trim().parse::<f64>().unwrap_or(100.0);
+                            draw_histogram(ui, hist, lo, hi);
+                        } else {
+                            let (bar_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 6.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(bar_rect, 3.0, INPUT_BG);
+                            let fill_rect = Rect::from_min_max(
+                                Pos2::new(bar_rect.min.x + bar_rect.width() * 0.15, bar_rect.min.y),
+                                Pos2::new(bar_rect.min.x + bar_rect.width() * 0.85, bar_rect.max.y),
+                            );
+                            ui.painter().rect_filled(fill_rect, 3.0, ACCENT_PRIMARY);
+                        }
 
                         ui.columns(2, |cols| {
                             styled_text_edit(&mut cols[0], &mut self.hero.min_ev);
@@ -1433,6 +1501,18 @@ impl HerolapseApp {
                                 );
                             });
                         });
+                        if let Some(ref hist) = self.hero.sharpness_histogram {
+                            let thresh = if self.hero.exclude_blur {
+                                self.hero
+                                    .sharpness_threshold
+                                    .trim()
+                                    .parse::<f64>()
+                                    .unwrap_or(0.0)
+                            } else {
+                                f64::NEG_INFINITY
+                            };
+                            draw_histogram(ui, hist, thresh, f64::INFINITY);
+                        }
                         if mean > 0.0 {
                             ui.label(
                                 RichText::new(format!(
@@ -1444,6 +1524,103 @@ impl HerolapseApp {
                             );
                         }
                     });
+
+                    ui.add_space(10.0);
+
+                    // Presets Card
+                    let mut apply_preset_opt: Option<FilterPreset> = None;
+                    let mut save_preset_clicked = false;
+                    let mut delete_preset_name: Option<String> = None;
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        section_title(ui, t(lang, TextKey::FilterPresets), None);
+
+                        if !self.settings.presets.is_empty() {
+                            let sel_label = self
+                                .hero
+                                .selected_preset
+                                .as_deref()
+                                .unwrap_or("--")
+                                .to_string();
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("preset_selector")
+                                    .width((ui.available_width() - 78.0).max(100.0))
+                                    .selected_text(&sel_label)
+                                    .show_ui(ui, |ui| {
+                                        for preset in &self.settings.presets {
+                                            if ui
+                                                .selectable_label(
+                                                    self.hero.selected_preset.as_deref()
+                                                        == Some(preset.name.as_str()),
+                                                    &preset.name,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.hero.selected_preset =
+                                                    Some(preset.name.clone());
+                                                apply_preset_opt = Some(preset.clone());
+                                            }
+                                        }
+                                    });
+                                if let Some(ref cur) = self.hero.selected_preset {
+                                    if ui.button(t(lang, TextKey::DeletePreset)).clicked() {
+                                        delete_preset_name = Some(cur.clone());
+                                    }
+                                }
+                            });
+                        }
+
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [(ui.available_width() - 72.0).max(100.0), 32.0],
+                                egui::TextEdit::singleline(&mut self.hero.preset_name_input)
+                                    .hint_text(t(lang, TextKey::PresetNamePlaceholder)),
+                            );
+                            if ui.button(t(lang, TextKey::SavePreset)).clicked() {
+                                save_preset_clicked = true;
+                            }
+                        });
+                    });
+
+                    if let Some(p) = apply_preset_opt {
+                        self.hero.start_time = p.start_time;
+                        self.hero.end_time = p.end_time;
+                        self.hero.days_enabled = [false; 7];
+                        for d in p.allowed_days {
+                            if (d as usize) < 7 {
+                                self.hero.days_enabled[d as usize] = true;
+                            }
+                        }
+                        self.hero.min_ev = format!("{}", p.min_ev);
+                        self.hero.max_ev = format!("{}", p.max_ev);
+                        self.hero.exclude_blur = p.exclude_blur;
+                        self.hero.sharpness_threshold = format!("{}", p.sharpness_threshold);
+                    }
+                    if let Some(name) = delete_preset_name {
+                        self.settings.delete_preset(&name);
+                        self.hero.selected_preset = None;
+                        self.save_settings_if_enabled();
+                    }
+                    if save_preset_clicked {
+                        if let Ok(crit) = self.build_hero_criteria() {
+                            let preset = FilterPreset {
+                                name: self.hero.preset_name_input.clone(),
+                                start_time: crit.start_time,
+                                end_time: crit.end_time,
+                                allowed_days: crit.allowed_days,
+                                min_ev: crit.min_ev,
+                                max_ev: crit.max_ev,
+                                exclude_blur: crit.exclude_blur,
+                                sharpness_threshold: crit.sharpness_threshold,
+                            };
+                            if self.settings.upsert_preset(preset).is_ok() {
+                                self.hero.selected_preset =
+                                    Some(self.hero.preset_name_input.trim().to_string());
+                                self.hero.preset_name_input.clear();
+                                self.save_settings_if_enabled();
+                            }
+                        }
+                    }
 
                     ui.add_space(10.0);
 
@@ -2475,5 +2652,52 @@ fn centered_studio_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::
 impl eframe::App for HerolapseApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
+    }
+}
+
+fn draw_histogram(ui: &mut egui::Ui, hist: &Histogram, active_min: f64, active_max: f64) {
+    let w = ui.available_width().max(60.0);
+    let h = 44.0_f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, INPUT_BG);
+
+    let max_count = hist.bins.iter().copied().max().unwrap_or(0);
+    if max_count == 0 || hist.bins.is_empty() {
+        return;
+    }
+
+    let n = hist.bins.len();
+    let pad = 3.0_f32;
+    let inner_w = (rect.width() - pad * 2.0).max(1.0);
+    let inner_h = (rect.height() - pad * 2.0).max(1.0);
+    let step = inner_w / n as f32;
+    let bar_w = (step - 1.5).max(1.5);
+    let span = (hist.max - hist.min).max(0.0);
+
+    for (i, &count) in hist.bins.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let frac = count as f32 / max_count as f32;
+        let bar_h = (frac * inner_h).max(2.0);
+        let x0 = rect.min.x + pad + i as f32 * step;
+        let y0 = rect.max.y - pad - bar_h;
+        let bin_center = if span > f64::EPSILON {
+            hist.min + ((i as f64 + 0.5) / n as f64) * span
+        } else {
+            hist.min
+        };
+        let in_range = bin_center >= active_min && bin_center <= active_max;
+        let color = if in_range {
+            ACCENT_PRIMARY
+        } else {
+            Color32::from_rgb(0x4B, 0x55, 0x63)
+        };
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(bar_w, bar_h)),
+            1.5,
+            color,
+        );
     }
 }

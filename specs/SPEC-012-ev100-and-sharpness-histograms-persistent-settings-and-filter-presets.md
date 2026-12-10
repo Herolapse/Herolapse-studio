@@ -1,16 +1,18 @@
 ---
 id: SPEC-012
 title: "EV100 and Sharpness Histograms, Persistent Settings and Filter Presets"
-status: approved
+status: completed
 depends_on:
   - SPEC-003
   - SPEC-008
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/histograms_and_settings.rs
 ---
+
 
 
 # SPEC-012: EV100 and Sharpness Histograms, Persistent Settings and Filter Presets

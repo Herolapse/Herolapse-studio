@@ -54,6 +54,10 @@ pub enum TextKey {
     ResetExclusions,
     ExcludedLabel,
     Close,
+    FilterPresets,
+    PresetNamePlaceholder,
+    SavePreset,
+    DeletePreset,
     TimeStamperTitle,
     SelectInputFolder,
     SelectOutputFolder,
@@ -125,6 +129,10 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::ResetExclusions,
     TextKey::ExcludedLabel,
     TextKey::Close,
+    TextKey::FilterPresets,
+    TextKey::PresetNamePlaceholder,
+    TextKey::SavePreset,
+    TextKey::DeletePreset,
     TextKey::TimeStamperTitle,
     TextKey::SelectInputFolder,
     TextKey::SelectOutputFolder,
@@ -284,6 +292,18 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
 
         (Language::En, TextKey::Close) => "Close",
         (Language::It, TextKey::Close) => "Chiudi",
+
+        (Language::En, TextKey::FilterPresets) => "Filter Presets",
+        (Language::It, TextKey::FilterPresets) => "Preset Filtri",
+
+        (Language::En, TextKey::PresetNamePlaceholder) => "Preset name...",
+        (Language::It, TextKey::PresetNamePlaceholder) => "Nome preset...",
+
+        (Language::En, TextKey::SavePreset) => "Save",
+        (Language::It, TextKey::SavePreset) => "Salva",
+
+        (Language::En, TextKey::DeletePreset) => "Delete",
+        (Language::It, TextKey::DeletePreset) => "Elimina",
 
         (Language::En, TextKey::TimeStamperTitle) => "Burn EXIF timestamps onto photos",
         (Language::It, TextKey::TimeStamperTitle) => "Aggiungi timestamp EXIF sulle foto",

@@ -14,6 +14,13 @@ use crate::error::{AppError, Result};
 const COPY_IO_WORKERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Histogram {
+    pub min: f64,
+    pub max: f64,
+    pub bins: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DatasetStats {
     pub ev_range: Option<(f64, f64)>,
     pub date_range: Option<(String, String)>,
@@ -288,6 +295,72 @@ impl HeroSelectEngine {
             sharpness_mean,
             sharpness_recommended,
         })
+    }
+
+    pub fn ev100_histogram(&self, num_bins: usize) -> Result<Option<Histogram>> {
+        self.compute_column_histogram("ev100", "ev100 IS NOT NULL", num_bins)
+    }
+
+    pub fn sharpness_histogram(&self, num_bins: usize) -> Result<Option<Histogram>> {
+        self.compute_column_histogram("sharpness_score", "sharpness_score > 0", num_bins)
+    }
+
+    fn compute_column_histogram(
+        &self,
+        column: &str,
+        where_expr: &str,
+        num_bins: usize,
+    ) -> Result<Option<Histogram>> {
+        if num_bins == 0 {
+            return Err(AppError::InvalidInput(
+                "histogram num_bins must be >= 1".into(),
+            ));
+        }
+
+        let conn = open_cache_connection(&self.db_path)?;
+        let bounds_sql =
+            format!("SELECT COUNT(*), MIN({column}), MAX({column}) FROM photos WHERE {where_expr}");
+        let (count, min_opt, max_opt): (i64, Option<f64>, Option<f64>) = conn
+            .query_row(&bounds_sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| AppError::InvalidInput(format!("SQLite histogram bounds error: {e}")))?;
+
+        if count <= 0 {
+            return Ok(None);
+        }
+        let (Some(min), Some(max)) = (min_opt, max_opt) else {
+            return Ok(None);
+        };
+
+        let mut bins = vec![0usize; num_bins];
+        let span = max - min;
+        if span <= f64::EPSILON {
+            bins[0] = count as usize;
+            return Ok(Some(Histogram { min, max, bins }));
+        }
+
+        let sql = format!(
+            "SELECT MIN(?1 - 1, MAX(0, CAST((({column} - ?2) / ?3) * ?1 AS INTEGER))) AS bin, COUNT(*)
+             FROM photos
+             WHERE {where_expr}
+             GROUP BY bin"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| AppError::InvalidInput(format!("SQLite histogram query error: {e}")))?;
+        let rows = stmt
+            .query_map(params![num_bins as i64, min, span], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(|e| AppError::InvalidInput(format!("SQLite histogram map error: {e}")))?;
+
+        for row in rows.flatten() {
+            let (b, c) = row;
+            if b >= 0 && (b as usize) < num_bins && c > 0 {
+                bins[b as usize] = c as usize;
+            }
+        }
+
+        Ok(Some(Histogram { min, max, bins }))
     }
 
     pub fn count_filtered(&self, criteria: &FilterCriteria) -> Result<usize> {
