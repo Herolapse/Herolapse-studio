@@ -332,8 +332,8 @@ pub fn t(lang: Language, key: TextKey) -> &'static str {
         (Language::En, TextKey::ClearSelection) => "Clear",
         (Language::It, TextKey::ClearSelection) => "Rimuovi",
 
-        (Language::En, TextKey::ToggleFilters) => "Filters",
-        (Language::It, TextKey::ToggleFilters) => "Filtri",
+        (Language::En, TextKey::ToggleFilters) => "Show / Hide Filters",
+        (Language::It, TextKey::ToggleFilters) => "Mostra / Nascondi Filtri",
 
         (Language::En, TextKey::TimeStamperTitle) => "Burn EXIF timestamps onto photos",
         (Language::It, TextKey::TimeStamperTitle) => "Aggiungi timestamp EXIF sulle foto",
