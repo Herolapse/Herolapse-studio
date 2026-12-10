@@ -1,14 +1,16 @@
 ---
 id: SPEC-001
 title: "Rust Project, Dev Environment & GitHub CI/CD Setup"
-status: approved
+status: completed
 depends_on: []
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/env_setup.rs
 ---
+
 
 
 # SPEC-001: Rust Project, Dev Environment & GitHub CI/CD Setup

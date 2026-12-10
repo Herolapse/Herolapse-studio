@@ -1,41 +1,7 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-env/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual Environment
-venv/
-.venv/
-ENV/
-
-# PyInstaller
-*.spec
-
-# App Specific
-herolapse_studio_cache.json
-
-# OS
+/target
+.sdd_test_checkpoint.json
+herolapse_studio_cache.db
+herolapse_studio_cache.db-wal
+herolapse_studio_cache.db-shm
 .DS_Store
 Thumbs.db
-
-# IDEs
-.vscode/
-.idea/

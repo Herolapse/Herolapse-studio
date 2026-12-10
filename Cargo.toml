@@ -1,0 +1,17 @@
+[package]
+name = "herolapse_studio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "High-throughput timelapse photo filtering, watermarking, sequence renaming, and video rendering studio"
+
+[lib]
+name = "herolapse_studio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "herolapse-studio"
+path = "src/main.rs"
+
+[dependencies]
+thiserror = "2"
