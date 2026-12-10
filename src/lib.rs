@@ -1,5 +1,6 @@
 pub mod core;
 pub mod error;
+pub mod ui;
 
 pub const APP_NAME: &str = "herolapse-studio";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

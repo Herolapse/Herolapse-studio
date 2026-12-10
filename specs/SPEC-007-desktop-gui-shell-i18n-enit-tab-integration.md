@@ -1,7 +1,7 @@
 ---
 id: SPEC-007
 title: "Desktop GUI Shell, i18n (EN/IT) & Tab Integration"
-status: approved
+status: completed
 depends_on:
   - SPEC-003
   - SPEC-004
@@ -10,9 +10,12 @@ depends_on:
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/ui_headless_tabs.rs
+  - tests/ui_i18n_and_icon.rs
 ---
+
 
 
 # SPEC-007: Desktop GUI Shell, i18n (EN/IT) & Tab Integration
