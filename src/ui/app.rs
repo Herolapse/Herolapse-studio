@@ -1402,9 +1402,19 @@ impl HerolapseApp {
                         Vec2::new(gallery_w, gallery_h),
                         Layout::top_down(Align::LEFT),
                         |ui| {
+                            let spacing = 14.0_f32;
+                            let scrollbar_gutter = 14.0_f32;
+                            let usable_w = (gallery_w - scrollbar_gutter).max(240.0);
+                            let cols = ((usable_w / 320.0).floor() as usize)
+                                .clamp(HERO_GRID_COLS, 5);
+                            let card_w =
+                                ((usable_w - spacing * (cols as f32 - 1.0)) / cols as f32)
+                                    .max(160.0);
+                            let img_w = (card_w - 16.0).max(120.0);
+
                             egui::ScrollArea::vertical().show(ui, |ui| {
                                 egui::Grid::new("hero_thumb_grid")
-                                    .spacing([14.0, 14.0])
+                                    .spacing([spacing, spacing])
                                     .show(ui, |ui| {
                                         for (idx, photo) in self.hero.page_photos.iter().enumerate()
                                         {
@@ -1414,15 +1424,17 @@ impl HerolapseApp {
                                                 .rounding(Rounding::same(CORNER_RADIUS))
                                                 .inner_margin(Margin::same(8.0))
                                                 .show(ui, |ui| {
+                                                    ui.set_width(img_w);
                                                     ui.vertical(|ui| {
                                                         if let Some(Some(tex)) =
                                                             self.hero.page_textures.get(idx)
                                                         {
                                                             let sz = tex.size_vec2();
-                                                            let scale = 175.0 / sz.y.max(1.0);
+                                                            let aspect = sz.y / sz.x.max(1.0);
+                                                            let img_h = (img_w * aspect).max(90.0);
                                                             ui.image((
                                                                 tex.id(),
-                                                                Vec2::new(sz.x * scale, 175.0),
+                                                                Vec2::new(img_w, img_h),
                                                             ));
                                                         }
                                                         ui.add_space(4.0);
@@ -1438,7 +1450,7 @@ impl HerolapseApp {
                                                         );
                                                     });
                                                 });
-                                            if (idx + 1) % HERO_GRID_COLS == 0 {
+                                            if (idx + 1).is_multiple_of(cols) {
                                                 ui.end_row();
                                             }
                                         }
