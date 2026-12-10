@@ -1,15 +1,17 @@
 ---
 id: SPEC-006
 title: "Quick Timelapse Video Rendering Engine"
-status: approved
+status: completed
 depends_on:
   - SPEC-002
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/quick_timelapse.rs
 ---
+
 
 
 # SPEC-006: Quick Timelapse Video Rendering Engine
