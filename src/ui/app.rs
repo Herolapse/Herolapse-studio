@@ -990,72 +990,102 @@ impl HerolapseApp {
 
         let lang = self.language;
 
-        // Divider-free top navigation bar with brand logo & borderless taller tab switcher with icons
+        // Divider-free top navigation bar with brand logo (left), centered tabs, and language selector (right)
         egui::TopBottomPanel::top("top_bar")
             .frame(transparent_panel_frame().inner_margin(Margin::symmetric(18.0, 12.0)))
             .show_separator_line(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(ref logo) = self.logo_texture {
-                        ui.image((logo.id(), Vec2::splat(30.0)));
-                    }
-                    ui.label(
-                        RichText::new(t(lang, TextKey::AppTitle))
-                            .size(17.5)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
+                let bar_rect = ui.allocate_space(Vec2::new(ui.available_width(), 40.0)).1;
 
-                    ui.add_space(20.0);
-
-                    let tabs = [
-                        (ActiveTab::HeroSelect, TextKey::TabHeroSelect, IconKind::Grid),
-                        (ActiveTab::TimeStamper, TextKey::TabTimeStamper, IconKind::Clock),
-                        (
-                            ActiveTab::SequenceBuilder,
-                            TextKey::TabSequenceBuilder,
-                            IconKind::Sequence,
-                        ),
-                        (
-                            ActiveTab::QuickTimelapse,
-                            TextKey::TabQuickTimelapse,
-                            IconKind::Video,
-                        ),
-                    ];
-                    for (tab, key, icon_kind) in tabs {
-                        let active = self.active_tab == tab;
-                        let fill = if active {
-                            ACCENT_PRIMARY
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        let text_color = if active {
-                            Color32::WHITE
-                        } else {
-                            TEXT_SECONDARY
-                        };
-                        let label = RichText::new(t(lang, key))
-                            .size(14.5)
-                            .color(text_color)
-                            .strong();
-                        let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active) {
-                            egui::Button::image_and_text(
-                                ImageSource::from((tex.id(), Vec2::splat(16.0))),
-                                label,
-                            )
-                        } else {
-                            egui::Button::new(label)
+                // Left: SVG brand logo + Herolapse Studio
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        if let Some(ref logo) = self.logo_texture {
+                            ui.image((logo.id(), Vec2::splat(30.0)));
                         }
-                        .fill(fill)
-                        .stroke(Stroke::NONE)
-                        .rounding(Rounding::same(CORNER_RADIUS))
-                        .min_size(Vec2::new(0.0, 40.0));
-                        if ui.add(btn).clicked() {
-                            self.active_tab = tab;
-                        }
-                    }
+                        ui.label(
+                            RichText::new(t(lang, TextKey::AppTitle))
+                                .size(17.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                    },
+                );
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Center: Borderless, container-less taller tab buttons centered across the header
+                let tabs = [
+                    (ActiveTab::HeroSelect, TextKey::TabHeroSelect, IconKind::Grid),
+                    (ActiveTab::TimeStamper, TextKey::TabTimeStamper, IconKind::Clock),
+                    (
+                        ActiveTab::SequenceBuilder,
+                        TextKey::TabSequenceBuilder,
+                        IconKind::Sequence,
+                    ),
+                    (
+                        ActiveTab::QuickTimelapse,
+                        TextKey::TabQuickTimelapse,
+                        IconKind::Video,
+                    ),
+                ];
+                let est_tabs_w = 640.0_f32.min((bar_rect.width() - 320.0).max(200.0));
+                let center_rect = Rect::from_center_size(
+                    bar_rect.center(),
+                    Vec2::new(est_tabs_w, bar_rect.height()),
+                );
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(center_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.columns(4, |cols| {
+                            for (i, (tab, key, icon_kind)) in tabs.into_iter().enumerate() {
+                                let active = self.active_tab == tab;
+                                let fill = if active {
+                                    ACCENT_PRIMARY
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let text_color = if active {
+                                    Color32::WHITE
+                                } else {
+                                    TEXT_SECONDARY
+                                };
+                                let label = RichText::new(t(lang, key))
+                                    .size(14.5)
+                                    .color(text_color)
+                                    .strong();
+                                let btn = if let Some(tex) = self.icons.get(ctx, icon_kind, active)
+                                {
+                                    egui::Button::image_and_text(
+                                        ImageSource::from((tex.id(), Vec2::splat(16.0))),
+                                        label,
+                                    )
+                                } else {
+                                    egui::Button::new(label)
+                                }
+                                .fill(fill)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(CORNER_RADIUS));
+                                if cols[i]
+                                    .add_sized([cols[i].available_width(), 40.0], btn)
+                                    .clicked()
+                                {
+                                    self.active_tab = tab;
+                                }
+                            }
+                        });
+                    },
+                );
+
+                // Right: Language selector
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
                         egui::ComboBox::from_id_salt("lang_selector")
                             .selected_text(match self.language {
                                 Language::En => "English",
@@ -1065,8 +1095,8 @@ impl HerolapseApp {
                                 ui.selectable_value(&mut self.language, Language::En, "English");
                                 ui.selectable_value(&mut self.language, Language::It, "Italiano");
                             });
-                    });
-                });
+                    },
+                );
             });
 
         match self.active_tab {
