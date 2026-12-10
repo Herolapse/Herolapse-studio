@@ -1625,27 +1625,12 @@ impl HerolapseApp {
             }))
             .show(ctx, |ui| {
                 if compact_sidebar {
-                    let arrow = if self.compact_filters_open {
-                        "▴"
-                    } else {
-                        "▾"
-                    };
-                    let toggle_lbl = format!("{} {arrow}", t(lang, TextKey::ToggleFilters));
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(toggle_lbl)
-                                    .size(13.5)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            )
-                            .fill(CARD_BG)
-                            .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-                            .rounding(Rounding::same(CORNER_RADIUS))
-                            .min_size(Vec2::new(ui.available_width(), 34.0)),
-                        )
-                        .clicked()
-                    {
+                    if compact_drawer_toggle_button(
+                        ui,
+                        t(lang, TextKey::ToggleFilters),
+                        filter_icon.as_ref(),
+                        self.compact_filters_open,
+                    ) {
                         self.compact_filters_open = !self.compact_filters_open;
                     }
                     ui.add_space(8.0);
@@ -2607,27 +2592,13 @@ impl HerolapseApp {
             }))
             .show(ctx, |ui| {
                 if compact_sidebar {
-                    let arrow = if self.compact_filters_open {
-                        "▴"
-                    } else {
-                        "▾"
-                    };
-                    let toggle_lbl = format!("{} {arrow}", t(lang, TextKey::ToggleFilters));
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(toggle_lbl)
-                                    .size(13.5)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            )
-                            .fill(CARD_BG)
-                            .stroke(Stroke::new(1.0_f32, CARD_BORDER))
-                            .rounding(Rounding::same(CORNER_RADIUS))
-                            .min_size(Vec2::new(ui.available_width(), 34.0)),
-                        )
-                        .clicked()
-                    {
+                    let stamper_filter_icon = self.icons.get(ctx, IconKind::Filter, true);
+                    if compact_drawer_toggle_button(
+                        ui,
+                        t(lang, TextKey::ToggleFilters),
+                        stamper_filter_icon.as_ref(),
+                        self.compact_filters_open,
+                    ) {
                         self.compact_filters_open = !self.compact_filters_open;
                     }
                     ui.add_space(8.0);
@@ -3253,6 +3224,83 @@ fn draw_histogram(ui: &mut egui::Ui, hist: &Histogram, active_min: f64, active_m
             color,
         );
     }
+}
+
+fn compact_drawer_toggle_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<&TextureHandle>,
+    open: bool,
+) -> bool {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    let fill = if open {
+        ACCENT_SOFT
+    } else if resp.hovered() {
+        HOVER_BG
+    } else {
+        CARD_BG
+    };
+    let border = if open || resp.hovered() {
+        ACCENT_PRIMARY
+    } else {
+        CARD_BORDER
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::same(CORNER_RADIUS), fill);
+    painter.rect_stroke(
+        rect,
+        Rounding::same(CORNER_RADIUS),
+        Stroke::new(1.0_f32, border),
+    );
+
+    let mut x = rect.min.x + 12.0;
+    if let Some(tex) = icon {
+        let icon_rect =
+            Rect::from_center_size(Pos2::new(x + 7.5, rect.center().y), Vec2::splat(15.0));
+        painter.image(
+            tex.id(),
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        x += 22.0;
+    }
+
+    painter.text(
+        Pos2::new(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        TEXT_PRIMARY,
+    );
+
+    // Draw crisp vector chevron on the right (no font glyph dependency)
+    let cx = rect.max.x - 18.0;
+    let cy = rect.center().y;
+    let chevron_stroke = Stroke::new(1.8_f32, TEXT_PRIMARY);
+    if open {
+        painter.line_segment(
+            [Pos2::new(cx - 4.5, cy + 2.0), Pos2::new(cx, cy - 2.5)],
+            chevron_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(cx, cy - 2.5), Pos2::new(cx + 4.5, cy + 2.0)],
+            chevron_stroke,
+        );
+    } else {
+        painter.line_segment(
+            [Pos2::new(cx - 4.5, cy - 2.0), Pos2::new(cx, cy + 2.5)],
+            chevron_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(cx, cy + 2.5), Pos2::new(cx + 4.5, cy - 2.0)],
+            chevron_stroke,
+        );
+    }
+
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn filtered_selection_banner(ui: &mut egui::Ui, lang: Language, count: usize) -> bool {
