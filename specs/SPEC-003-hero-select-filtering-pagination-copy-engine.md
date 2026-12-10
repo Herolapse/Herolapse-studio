@@ -1,15 +1,18 @@
 ---
 id: SPEC-003
 title: "Hero Select Filtering, Pagination & Copy Engine"
-status: approved
+status: completed
 depends_on:
   - SPEC-002
 supersedes: null
 refs: []
 created_at: 2026-12-10
-completed_at: null
-test_files: []
+completed_at: 2026-12-10
+test_files:
+  - tests/hero_select_copy.rs
+  - tests/hero_select_stats_filter.rs
 ---
+
 
 
 # SPEC-003: Hero Select Filtering, Pagination & Copy Engine
